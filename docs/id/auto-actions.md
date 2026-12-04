@@ -12,6 +12,7 @@ pengecekan, dan audit trail yang sama seperti saat Anda menekan tombolnya sendir
 - [Auto-run yang aman](#auto-run-yang-aman)
 - [Auto-rollback setelah deploy yang bermasalah](#auto-rollback-setelah-deploy-yang-bermasalah)
 - [Perbaikan keamanan otomatis](#perbaikan-keamanan-otomatis)
+- [Memperbaiki paket transitive](#memperbaiki-paket-transitive)
 - [Tempat melihat apa yang terjadi](#tempat-melihat-apa-yang-terjadi)
 
 ## Alert mana mengusulkan apa
@@ -240,6 +241,31 @@ dengan workflow GitHub Actions yang mengerjakannya. Setelah membuka pull request
 menjalankan `npm install --package-lock-only --ignore-scripts` di branch pull request tersebut lalu push lockfile yang
 baru (gratis, berjalan di GitHub, install script dimatikan). Workflow ini memakai token PR-write yang sama, yang
 disimpan di sana sebagai repository secret `WATCHBELL_PR_TOKEN`.
+
+## Memperbaiki paket transitive
+
+Kebanyakan paket yang rentan adalah paket **transitive**: dependency dari dependency, tidak tercantum di
+`package.json`, jadi PR update tidak bisa menaikkannya. Di kartu **Dependencies** sebuah app, owner melihat tombol
+**Fix transitive packages in a PR** kalau paket seperti itu punya versi perbaikan.
+
+- Watchbell meminta actions repository Anda (Settings › Lockfile via GitHub Actions) menjalankan
+  `npm update <nama> --package-lock-only --ignore-scripts` di branch baru `watchpost/deps-…`. Paket production dan
+  dev-only diproses bersama, maksimal 50 nama per permintaan.
+- Beberapa menit kemudian Watchbell membaca lockfile yang di-push lalu membuka **satu pull request per app** yang hanya
+  mengubah `package-lock.json`. PR itu mencantumkan setiap paket `sebelum → sesudah` beserta advisory-nya, dan yang
+  masih terbuka: **needs its parent updated** (perbaikannya di luar range yang diizinkan paket induknya) atau
+  **partly fixed** (sebagian salinan masih di bawah versi perbaikan).
+- Watchbell memantau PR itu melewati checks, preview Vercel, dan smoke test, lalu berhenti di **ready to merge**:
+  Watchbell tidak pernah me-merge perbaikan transitive sendiri, apa pun setelan **Automatic security fixes**. Anda yang
+  me-merge di GitHub.
+- Kalau tidak ada yang akan diperbaiki, atau GitHub Actions baru push setelah 10 menit, Watchbell menghapus branch yang
+  dimintanya dan memberi tahu di kartu.
+- Untuk sekarang hanya `package-lock.json` versi 2 atau 3 (npm 7 ke atas). pnpm, yarn, bun, dan lockfile versi 1
+  mendapat penjelasan, bukan tombol. Selama ada PR Watchbell yang terbuka di folder app itu (atau di mana pun di
+  repository kalau app memakai lockfile root bersama), permintaan baru ditolak, dan PR update menunggu selama ada PR
+  transitive yang terbuka di repository: dua PR akan menulis ulang lockfile yang sama.
+- **Sekali saja:** workflow-nya mendapat job kedua di 1.8.8. Salin lagi dari Settings › Lockfile via GitHub Actions ke
+  actions repository Anda.
 
 ## Tempat melihat apa yang terjadi
 

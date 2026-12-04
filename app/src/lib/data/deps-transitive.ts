@@ -1,0 +1,315 @@
+import "server-only";
+import { and, eq, isNull, sql } from "drizzle-orm";
+import { db } from "@/db/client";
+import { appRepos, dependencyPrs, dependencyVulns, resources, settings } from "@/db/schema";
+import { ACTIONS_WAIT_MS, fixPayload } from "@/lib/deps/actions-lockfile";
+import { prDir } from "@/lib/deps/auto-policy";
+import { productionMismatch, scannedBranch } from "@/lib/deps/branch";
+import { inDir } from "@/lib/deps/root-dir";
+import { stageLine } from "@/lib/deps/pr-watch";
+import {
+  copiesOf, isTransitivePr, npmLockVersion, transitiveBranch, transitiveOutcome, transitivePrBody, transitiveTargets, transitiveTitle, type TransitiveVuln,
+} from "@/lib/deps/transitive";
+import { isUuid } from "@/lib/ids";
+import { branchHead, createPull, deleteBranch, dispatchLockfileFix, lockfileAt, openWatchpostPulls, repoInfo } from "@/lib/providers/github-write";
+import type { FetchOpts } from "@/lib/providers/http";
+import { readActionsRepo } from "./actions-lockfile-db";
+import { loadPrTarget, NEED_WRITE_TOKEN, prBase, writeAccount } from "./deps-pr";
+
+// Watchbell 1.8.8 (docs/superpowers/specs/2026-12-04-watchbell-transitive-dependency-fixes-design.md): the owner asks
+// for a lockfile-only fix of an app's transitive advisories. GitHub Actions (the owner's actions repository) runs
+// `npm update <names>` on a new watchpost/deps-… branch; the settle step (below) opens the PR from what it pushed.
+// State lives in ops.settings and changes only through single atomic statements (no migration).
+
+export const PENDING_KEY = "deps.transitivePending";
+export const LATE_KEY = "deps.transitiveLate";
+export const OUTCOME_KEY = "deps.transitiveOutcome";
+
+// dir: the app's folder, which the PR title names (final review I3; older entries without it use the lockfile's).
+export type Pending = { appId: string; repoId: string; base: string; sha: string; lockfile: string; dir?: string | null; names: string[]; at: string };
+
+// value || {field: value}: one statement, so a request and the settle step dropping another entry can't lose each other.
+export async function putSetting(key: string, field: string, value: unknown, now = new Date()): Promise<void> {
+  const piece = { [field]: value };
+  await db().insert(settings).values({ key, value: piece })
+    .onConflictDoUpdate({ target: settings.key, set: { value: sql`${settings.value} || ${JSON.stringify(piece)}::jsonb`, updatedAt: now } });
+}
+
+export async function dropSetting(key: string, field: string, now = new Date()): Promise<void> {
+  await db().update(settings).set({ value: sql`${settings.value} - ${field}`, updatedAt: now }).where(eq(settings.key, key));
+}
+
+export async function readSetting<T>(key: string): Promise<Record<string, T>> {
+  const [row] = await db().select({ value: settings.value }).from(settings).where(eq(settings.key, key)).limit(1);
+  const v = row?.value;
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, T>) : {};
+}
+
+// The repository's open advisories, as the planning needs them.
+export async function openTransitiveVulns(repoId: string): Promise<TransitiveVuln[]> {
+  const rows = await db().select({
+    package: dependencyVulns.package, installedVersion: dependencyVulns.installedVersion, fixedVersion: dependencyVulns.fixedVersion, vulnId: dependencyVulns.vulnId,
+    severity: dependencyVulns.severity, dev: dependencyVulns.dev, direct: dependencyVulns.direct,
+  }).from(dependencyVulns).where(and(eq(dependencyVulns.repoId, repoId), isNull(dependencyVulns.resolvedAt)));
+  return rows;
+}
+
+export const NO_ACTIONS = "Fixing transitive packages needs GitHub Actions: set the actions repository in Settings › Lockfile via GitHub Actions.";
+export const NPM_ONLY = "Only package-lock.json can be fixed this way for now.";
+const isPackageLock = (path: string | null) => (path ?? "package-lock.json").split("/").pop() === "package-lock.json";
+
+type Answer = { ok: true; message: string; names: string[] } | { ok: false; error: string };
+
+export async function requestTransitiveFix(appId: string, repoId: string, o: FetchOpts & { now?: Date } = {}): Promise<Answer> {
+  const no = (error: string): Answer => ({ ok: false, error });
+  if (!isUuid(appId) || !isUuid(repoId)) return no("Something in that request wasn't valid.");
+  const now = o.now ?? new Date();
+  const fetchOpts: FetchOpts = { timeoutMs: 8_000, ...(o.fetch ? { fetch: o.fetch } : {}) };
+  const acc = await writeAccount();
+  if (acc === null) return no(NEED_WRITE_TOKEN);
+  if (acc === "unreadable") return no("Can't read the stored GitHub PR-write credential. Replace it on Connections.");
+  const actions = await readActionsRepo();
+  if (!actions) return no(NO_ACTIONS);
+  const target = await loadPrTarget(appId, repoId);
+  if ("refuse" in target) return no(target.refuse);
+  const { dir } = target;
+  const lockfile = target.lockfilePath ?? inDir(dir, "package-lock.json") ?? "package-lock.json";
+  if (!isPackageLock(lockfile)) return no(NPM_ONLY);
+  const pending = await readSetting<Pending>(PENDING_KEY);
+  if (Object.values(pending).some((p) => p?.appId === appId)) return no("A request for this app is already waiting for GitHub Actions.");
+  const { names, more } = transitiveTargets(await openTransitiveVulns(repoId));
+  if (!names.length) return no("Nothing to fix: no transitive package has a fixed version for its open advisories.");
+
+  const info = await repoInfo(acc.token, target.fullName, fetchOpts);
+  if (!info.ok) return no(info.error);
+  const pb = await prBase(acc.token, target.fullName, info.data.defaultBranch, target.meta, fetchOpts);
+  if (!pb.ok) return no(pb.error);
+  const base = pb.data.base;
+  const mismatch = productionMismatch(target.meta.productionSource, base, now);
+  if (mismatch) return no(`${mismatch} Check where production is built from, then ask again.`);
+  const scanned = scannedBranch(target.lockfileSha, info.data.defaultBranch, dir);
+  if (scanned && scanned !== base) {
+    return no(`The dependency scan of ${target.app} read ${scanned}, but this pull request would go to ${base}. Scan again (Dependencies › Scan now on the app page), then ask again.`);
+  }
+  const head = pb.data.head;
+  if (!head.ok) return no(head.error);
+  if (!head.data) return no(`The branch ${base} wasn't found.`);
+  const sha = head.data;
+  const lock = await lockfileAt(acc.token, target.fullName, sha, lockfile, fetchOpts);
+  if (!lock.ok) return no(lock.error);
+  if (!lock.data) return no(`There is no ${lockfile} on ${base}.`);
+  const version = npmLockVersion(lock.data);
+  if (version !== 2 && version !== 3) return no("Lockfile version 1: run npm install once with npm 7 or newer, then ask again.");
+  const open = await openWatchpostPulls(acc.token, target.fullName, fetchOpts);
+  if (!open.ok) return no(open.error);
+  // One Watchbell PR per folder; and (final review I3) any open transitive PR, or any PR at all when this app's lockfile
+  // is a shared one outside its folder (a workspace's root lockfile), since both would rewrite the same lockfile.
+  const shared = dirOf(lockfile) !== dir;
+  const busy = open.data.find((p) => shared || prDir(p.title) === dir || isTransitivePr(p.title));
+  if (busy) return no(`Pull request #${busy.number} of Watchbell is already open in ${target.app}. Merge or close it first.`);
+  const branch = transitiveBranch(dir, sha, names);
+  const had = await branchHead(acc.token, target.fullName, branch, fetchOpts);
+  if (!had.ok) return no(had.error);
+  if (had.data) return no(`Branch ${branch} already exists. Ask again after the next scan.`);
+  const payload = fixPayload({ repo: target.fullName, base, sha, branch, lockfilePath: lockfile, names });
+  if (!payload) return no("This request can't be sent to GitHub Actions (a name or path Watchbell doesn't accept).");
+  const sent = await dispatchLockfileFix(acc.token, actions, payload, fetchOpts);
+  if (!sent.ok) return no(`GitHub Actions couldn't be reached: ${sent.error}`);
+  const entry: Pending = { appId, repoId, base, sha, lockfile, dir, names, at: now.toISOString() };
+  const key = `${target.fullName}#${branch}`;
+  // Final review I5: a late entry of the same branch (asked again on the same base) must not delete this request's push.
+  await dropSetting(LATE_KEY, key, now);
+  await putSetting(PENDING_KEY, key, entry, now);
+  const rest = more ? ` ${more} more wait for the next request.` : "";
+  return { ok: true, message: `Asked GitHub Actions to update the lockfile for ${names.length} packages. The pull request opens in a few minutes.${rest}`, names };
+}
+
+// ---- the settle step (depPrMinuteStep, every 2 minutes) ----
+
+const LATE_KEEP_MS = 86_400_000;
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+// "apps/web/package-lock.json" → "apps/web"; the root's → null (the folder the PR title names).
+const dirOf = (lockfile: string): string | null => (lockfile.includes("/") ? lockfile.slice(0, lockfile.lastIndexOf("/")) : null);
+const splitKey = (key: string): { fullName: string; branch: string } | null => {
+  const at = key.lastIndexOf("#");
+  return at > 0 ? { fullName: key.slice(0, at), branch: key.slice(at + 1) } : null;
+};
+
+export type SettleDeps = {
+  token: () => Promise<string | null>;
+  read: (key: string) => Promise<Record<string, Pending>>;
+  put: (key: string, field: string, value: unknown) => Promise<void>;
+  drop: (key: string, field: string) => Promise<void>;
+  vulns: (repoId: string) => Promise<TransitiveVuln[]>;
+  record: (row: typeof dependencyPrs.$inferInsert) => Promise<void>;
+  branchHead: typeof branchHead;
+  lockfileAt: typeof lockfileAt;
+  createPull: typeof createPull;
+  deleteBranch: typeof deleteBranch;
+  openPulls: typeof openWatchpostPulls;
+};
+
+const SETTLE: SettleDeps = {
+  token: async () => {
+    const acc = await writeAccount();
+    return acc && acc !== "unreadable" ? acc.token : null;
+  },
+  read: (key) => readSetting<Pending>(key),
+  put: (key, field, value) => putSetting(key, field, value),
+  drop: (key, field) => dropSetting(key, field),
+  vulns: openTransitiveVulns,
+  record: async (row) => { await db().insert(dependencyPrs).values(row).onConflictDoNothing(); },
+  branchHead, lockfileAt, createPull, deleteBranch, openPulls: openWatchpostPulls,
+};
+
+// Never throws. Per request: the branch Actions pushed → the PR from what it holds (or, nothing fixed, the branch
+// deleted: owner 2a); no branch after ACTIONS_WAIT_MS → given up and watched a day more for a late push, which is
+// deleted unless a PR was opened from it. A GitHub hiccup leaves the request as it was for the next round.
+export async function settleTransitive(now: Date, deadline: number, d: SettleDeps = SETTLE): Promise<{ opened: number; deleted: number; expired: number }> {
+  const out = { opened: 0, deleted: 0, expired: 0 };
+  const [pending, late] = await Promise.all([d.read(PENDING_KEY).catch(() => ({})), d.read(LATE_KEY).catch(() => ({}))]);
+  if (!Object.keys(pending).length && !Object.keys(late).length) return out;
+  const token = await d.token().catch(() => null);
+  if (!token) return out;
+  const o: FetchOpts = { timeoutMs: 8_000 };
+  const timeLeft = () => deadline - Date.now() > 5_000;
+  const outcome = (appId: string, text: string, pr?: number) => d.put(OUTCOME_KEY, appId, { at: now.toISOString(), text, ...(pr ? { pr } : {}) });
+
+  for (const [key, p] of Object.entries(pending)) {
+    if (!timeLeft()) break;
+    const k = splitKey(key);
+    if (!k || !p) continue;
+    try {
+      // Final review I4: a request still open after a day (GitHub kept failing) is given up, its branch deleted when no
+      // PR came from it, so the card doesn't say "Waiting…" for ever.
+      if (now.getTime() - Date.parse(p.at) > LATE_KEEP_MS) {
+        const old = await d.branchHead(token, k.fullName, k.branch, o);
+        let deleted = false;
+        if (old.ok && old.data) {
+          const prs = await d.openPulls(token, k.fullName, o);
+          if (prs.ok && !prs.data.some((x) => x.branch === k.branch)) deleted = (await d.deleteBranch(token, k.fullName, k.branch, o)).ok;
+        }
+        await outcome(p.appId, deleted ? "The request didn't finish within a day; Watchbell deleted its branch. Ask again." : "The request didn't finish within a day. Ask again.");
+        await d.drop(PENDING_KEY, key);
+        out.expired++;
+        if (deleted) out.deleted++;
+        continue;
+      }
+      const head = await d.branchHead(token, k.fullName, k.branch, o);
+      if (!head.ok) continue;
+      if (!head.data) {
+        if (now.getTime() - Date.parse(p.at) < ACTIONS_WAIT_MS) continue;
+        await outcome(p.appId, "GitHub Actions didn't push a change (nothing to update, or the run failed: see the actions repository's runs).");
+        await d.put(LATE_KEY, key, p);
+        await d.drop(PENDING_KEY, key);
+        out.expired++;
+        continue;
+      }
+      const [before, after] = await Promise.all([d.lockfileAt(token, k.fullName, p.sha, p.lockfile, o), d.lockfileAt(token, k.fullName, head.data, p.lockfile, o)]);
+      if (!before.ok || !after.ok || !before.data || !after.data) continue;
+      const names = new Set(p.names);
+      const vulns = (await d.vulns(p.repoId)).filter((v) => names.has(v.package));
+      const result = transitiveOutcome(vulns, copiesOf(before.data, names), copiesOf(after.data, names));
+      const dir = p.dir !== undefined ? p.dir : dirOf(p.lockfile);
+      if (!result.fixed.length) {
+        const del = await d.deleteBranch(token, k.fullName, k.branch, o);
+        await outcome(p.appId, del.ok
+          ? "Nothing to change: the fixes are outside the parents' ranges. Watchbell deleted its branch."
+          : `Nothing to change: the fixes are outside the parents' ranges. Delete branch ${k.branch} on GitHub.`);
+        await d.drop(PENDING_KEY, key);
+        if (del.ok) out.deleted++;
+        continue;
+      }
+      const title = transitiveTitle(result.fixed.length, dir);
+      // Final review I2: a PR GitHub made although the call timed out last round is adopted, never deleted.
+      const prs = await d.openPulls(token, k.fullName, o);
+      if (!prs.ok) continue;
+      const made = prs.data.find((x) => x.branch === k.branch);
+      const pr = made ? { ok: true as const, data: { number: made.number } } : await d.createPull(token, k.fullName, k.branch, p.base, title, transitivePrBody(result, dir), o);
+      if (!pr.ok && pr.kind === "transient") continue;
+      if (!pr.ok) {
+        const del = await d.deleteBranch(token, k.fullName, k.branch, o);
+        await outcome(p.appId, `GitHub refused the pull request: ${pr.error}${del.ok ? " Watchbell deleted its branch." : ` Delete branch ${k.branch} on GitHub.`}`);
+        await d.drop(PENDING_KEY, key);
+        continue;
+      }
+      await d.record({
+        repoId: p.repoId, appId: p.appId, proposalId: null, number: pr.data.number, branch: k.branch, baseBranch: p.base, headSha: head.data, title: title.slice(0, 200),
+        packages: result.fixed.map((f) => f.package), auto: false, stage: "checks", stageText: stageLine(pr.data.number, "checks"),
+      }).catch(() => console.warn("deps/transitive: recording the PR failed"));
+      await outcome(p.appId, `Pull request #${pr.data.number} opened: ${plural(result.fixed.length, "package")} fixed.`, pr.data.number);
+      await d.drop(PENDING_KEY, key);
+      out.opened++;
+    } catch (e) {
+      console.warn("deps/transitive: a request failed:", e instanceof Error ? e.name : "error");
+    }
+  }
+
+  for (const [key, p] of Object.entries(late)) {
+    if (!timeLeft()) break;
+    const k = splitKey(key);
+    if (!k || !p || key in pending) continue; // final review I5: asked again; the pending request owns the branch now
+    try {
+      if (now.getTime() - Date.parse(p.at) > LATE_KEEP_MS) {
+        await d.drop(LATE_KEY, key);
+        continue;
+      }
+      const head = await d.branchHead(token, k.fullName, k.branch, o);
+      if (!head.ok || !head.data) continue;
+      const open = await d.openPulls(token, k.fullName, o);
+      if (!open.ok) continue;
+      if (open.data.some((x) => x.branch === k.branch)) {
+        await d.drop(LATE_KEY, key);
+        continue;
+      }
+      const del = await d.deleteBranch(token, k.fullName, k.branch, o);
+      if (!del.ok) continue;
+      await outcome(p.appId, "GitHub Actions pushed after the wait; Watchbell deleted the branch.");
+      await d.drop(LATE_KEY, key);
+      out.deleted++;
+    } catch (e) {
+      console.warn("deps/transitive: a late request failed:", e instanceof Error ? e.name : "error");
+    }
+  }
+  return out;
+}
+
+// ---- the card (Apps › app › Dependencies) ----
+
+export type TransitiveView = { fixable: number; blocker: string | null; waiting: boolean; outcome: { at: Date; text: string; pr?: number } | null };
+type Outcome = { at: string; text: string; pr?: number };
+const OUTCOME_SHOWN_MS = 86_400_000;
+
+// Pure: what the card shows for one app. The first blocker wins: the token, the actions repository, the lockfile kind.
+export function transitiveViewOf(o: {
+  appId: string; vulns: TransitiveVuln[]; lockfilePath: string | null; writeConnected: boolean; actionsRepo: string | null;
+  pending: Record<string, Pending>; outcomes: Record<string, Outcome>; now: Date;
+}): TransitiveView {
+  const blocker = !o.writeConnected ? NEED_WRITE_TOKEN : !o.actionsRepo ? NO_ACTIONS : !isPackageLock(o.lockfilePath) ? NPM_ONLY : null;
+  const last = o.outcomes[o.appId];
+  const at = last ? new Date(last.at) : null;
+  const shown = last && at && Number.isFinite(at.getTime()) && o.now.getTime() - at.getTime() < OUTCOME_SHOWN_MS;
+  return {
+    fixable: transitiveTargets(o.vulns).names.length,
+    blocker,
+    waiting: Object.values(o.pending).some((p) => p?.appId === o.appId),
+    outcome: shown ? { at: at!, text: last.text, ...(last.pr ? { pr: last.pr } : {}) } : null,
+  };
+}
+
+// Reads for transitiveViewOf: two settings and the actions repository (the page already has the scan and the vulns).
+export async function transitiveView(appId: string, v: { vulns: TransitiveVuln[]; lockfilePath: string | null; writeConnected: boolean }, now = new Date()): Promise<TransitiveView> {
+  const [pending, outcomes, actionsRepo] = await Promise.all([
+    readSetting<Pending>(PENDING_KEY), readSetting<Outcome>(OUTCOME_KEY), readActionsRepo(),
+  ]);
+  return transitiveViewOf({ appId, ...v, actionsRepo, pending, outcomes, now });
+}
+
+// The app's linked repository (the card's button names only the app).
+export async function appRepoOf(appId: string): Promise<{ repoId: string; app: string } | null> {
+  if (!isUuid(appId)) return null;
+  const [row] = await db().select({ repoId: appRepos.repoId, app: resources.name }).from(appRepos).innerJoin(resources, eq(resources.id, appRepos.appId))
+    .where(eq(appRepos.appId, appId)).limit(1);
+  return row ?? null;
+}
+

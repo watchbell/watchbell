@@ -80,6 +80,8 @@ export type WatchInput = {
   preview: { state: "ready" | "building" | "error" | "canceled" | null; readyAt: Date | null };
   smoke: SmokeVerdict | null; // null until the preview is ready
   autoRollbackOn: boolean;
+  // 1.8.8 (owner 1b): a transitive fix PR is never merged by Watchbell; it stops at ready-manual once all is green.
+  manualOnly?: boolean;
 };
 
 export type WatchStep =
@@ -114,6 +116,7 @@ export function watchStep(w: WatchInput): WatchStep {
     return late ? { kind: "stop", stage: "timeout", reason: "preview smoke test not finished within 45 minutes" } : { kind: "wait", stage: "smoke", reason: null };
   }
   if (w.smoke.result === "fail") return { kind: "stop", stage: "failed", reason: `preview smoke test failed: ${w.smoke.reason ?? "?"}` };
+  if (w.manualOnly) return { kind: "stop", stage: "ready-manual", reason: "transitive fix: checks, preview and smoke passed; merge it yourself" };
   if (!w.autoRollbackOn) return { kind: "stop", stage: "ready-manual", reason: "PR is ready to merge, but auto-rollback is off; merge it manually" };
   return { kind: "merge" };
 }

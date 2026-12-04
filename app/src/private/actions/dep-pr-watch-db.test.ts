@@ -459,6 +459,16 @@ describe("watchDepPrs", () => {
     expect(http.saved[0].text).toBe("PR #12: needs a look ⚠️ — preview smoke test failed: / answered 500");
   });
 
+  it("watches a transitive PR with Automatic security fixes off, and never merges it (1.8.8, Review Focus 5)", async () => {
+    const d = deps({
+      rows: vi.fn().mockResolvedValue([row({ auto: false, title: "Watchbell: update 2 vulnerable packages (transitive)", packages: ["glob", "minimatch"] })]),
+      security: vi.fn().mockResolvedValue({ enabled: false, severities: [], sameMajorOnly: true }),
+    });
+    expect(await watchDepPrs(now, deadline(), d)).toEqual({ watched: 1, merged: 0, stopped: 1 });
+    expect(d.merge).not.toHaveBeenCalled();
+    expect(d.saved.at(-1)?.text).toBe("PR #12: ready to merge (manual)");
+  });
+
   it("an owner-approved PR is watched only while automatic security fixes are on; nothing without the write token", async () => {
     const d = deps({ rows: vi.fn().mockResolvedValue([row({ auto: false })]), security: vi.fn().mockResolvedValue({ enabled: false, severities: [], sameMajorOnly: true }) });
     expect(await watchDepPrs(now, deadline(), d)).toEqual({ watched: 0, merged: 0, stopped: 0 });

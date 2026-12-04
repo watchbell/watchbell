@@ -207,6 +207,20 @@ describe("bumpPrAs, automatic security fixes", () => {
     const other = withPulls([{ ...open[0], head: { ...open[0].head, ref: "feature/x" } }]);
     expect(await bumpPrAs(actor, APP, REPO, finisher().fin, { fetch: other.fetch })).toMatchObject({ ok: true });
   });
+
+  it("refuses a bump while a transitive PR is open in the folder (1.8.8: one Watchbell PR per folder)", async () => {
+    const open = [{ number: 12, title: "Watchbell: update 3 vulnerable packages (transitive)", head: { ref: "watchpost/deps-0a0b0c0d", sha: "d".repeat(40), repo: { full_name: "acme/acme-shop" } }, base: { ref: "main" } }];
+    h.current = fakeDb([[writeAcc], [link], [vuln], []]);
+    const g = withPulls(open);
+    expect(await bumpPrAs(actor, APP, REPO, finisher().fin, { fetch: g.fetch }))
+      .toEqual({ ok: false, error: "Pull request #12 for transitive packages is already open in acme-shop. Merge or close it first." });
+    expect(g.seen.filter((s) => s.method !== "GET")).toEqual([]);
+    // Final review I3: one of another folder too (a workspace's apps can share the root lockfile).
+    h.current = fakeDb([[writeAcc], [link], [vuln], []]);
+    const other = withPulls([{ ...open[0], title: "Watchbell: update 2 vulnerable packages in apps/admin (transitive)" }]);
+    expect(await bumpPrAs(actor, APP, REPO, finisher().fin, { fetch: other.fetch }))
+      .toEqual({ ok: false, error: "Pull request #12 for transitive packages is already open in acme-shop. Merge or close it first." });
+  });
 });
 
 // Watchbell 1.2.1 (owner 24 Oct): the update PR targets the branch Vercel deploys to production (shopfront is live

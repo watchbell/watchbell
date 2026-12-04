@@ -1,0 +1,147 @@
+import { PgDialect } from "drizzle-orm/pg-core";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { settings } from "@/db/schema";
+import { seal } from "@/lib/crypto";
+import { fakeDb } from "@/lib/data/fake-db";
+
+// Watchbell 1.8.8 (docs/superpowers/specs/2026-12-04-watchbell-transitive-dependency-fixes-design.md): the owner's
+// request for a lockfile-only fix of the transitive advisories.
+const key = Buffer.alloc(32, 4).toString("base64");
+const h = vi.hoisted(() => ({ current: null as null | { db: () => unknown }, actions: vi.fn() }));
+vi.mock("@/db/client", () => ({ db: () => (h.current as { db: () => unknown }).db() }));
+vi.mock("@/lib/env", () => ({ serverEnv: () => ({ OPS_ENCRYPTION_KEY: key }) }));
+vi.mock("./actions-lockfile-db", () => ({ readActionsRepo: h.actions, dispatchLockfileUpdate: vi.fn() }));
+vi.mock("./provider-action-db", () => ({ finish: vi.fn(), targetQuota: vi.fn() }));
+vi.mock("@/lib/extensions", () => ({ extensions: { nav: [], palette: [] } }));
+
+import { NEED_WRITE_TOKEN } from "./deps-pr";
+import { PENDING_KEY, requestTransitiveFix } from "./deps-transitive";
+
+const APP = "22222222-2222-4222-8222-222222222222";
+const REPO = "33333333-3333-4333-8333-333333333333";
+const SHA = "a".repeat(40);
+const sealed = seal("github_pat_WRITE_TESTONLY_0123456789", key);
+const writeAcc = { id: "acc-w", provider: "github_write", credentialCiphertext: sealed.ciphertext, credentialIv: sealed.iv };
+const link = { app: "acme-notes", meta: {}, fullName: "acme/acme-notes", owner: "acme", goneAt: null, lockfilePath: "package-lock.json", lockfileSha: null };
+const vuln = (pkg: string, o: Record<string, unknown> = {}) =>
+  ({ package: pkg, installedVersion: "1.0.0", fixedVersion: "1.0.5", vulnId: `GHSA-${pkg}`, severity: "high", dev: false, direct: false, ...o });
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+const lockV = (version: number) => JSON.stringify({ lockfileVersion: version, packages: { "": {} } });
+
+function github(o: { pulls?: unknown[]; lock?: string; branchExists?: boolean; dispatch?: number } = {}) {
+  const seen: { url: string; method: string; body: Record<string, unknown> | null }[] = [];
+  const fetch = (async (url: string, init: RequestInit) => {
+    const method = String(init.method ?? "GET");
+    seen.push({ url, method, body: init.body ? JSON.parse(String(init.body)) : null });
+    const u = new URL(url);
+    if (method === "GET" && u.pathname === "/repos/acme/acme-notes") return json({ default_branch: "main", permissions: { push: true } });
+    if (method === "GET" && u.pathname === "/repos/acme/acme-notes/git/ref/heads/main") return json({ object: { sha: SHA } });
+    if (method === "GET" && u.pathname.startsWith("/repos/acme/acme-notes/git/ref/heads/")) return o.branchExists ? json({ object: { sha: "b".repeat(40) } }) : json({}, 404);
+    if (method === "GET" && u.pathname === "/repos/acme/acme-notes/contents/package-lock.json") return new Response(o.lock ?? lockV(3), { status: 200 });
+    if (method === "GET" && u.pathname === "/repos/acme/acme-notes/pulls") return json(o.pulls ?? []);
+    if (method === "POST" && u.pathname === "/repos/acme/actions/dispatches") return new Response(null, { status: o.dispatch ?? 204 });
+    return json({}, 500);
+  }) as unknown as typeof globalThis.fetch;
+  return { fetch, seen };
+}
+const dispatched = (g: ReturnType<typeof github>) => g.seen.filter((s) => s.method === "POST" && s.url.endsWith("/dispatches"));
+const sqlOf = (v: unknown) => new PgDialect().sqlToQuery(v as never);
+
+beforeEach(() => {
+  h.current = null;
+  h.actions.mockReset().mockResolvedValue("acme/actions");
+});
+
+describe("requestTransitiveFix (1.8.8)", () => {
+  it("dispatches one fix with the payload and remembers it atomically", async () => {
+    const f = fakeDb([[writeAcc], [link], [], [vuln("minimatch"), vuln("glob"), vuln("next", { direct: true })]]);
+    h.current = f;
+    const g = github();
+    const r = await requestTransitiveFix(APP, REPO, { fetch: g.fetch });
+    expect(r).toEqual({ ok: true, message: "Asked GitHub Actions to update the lockfile for 2 packages. The pull request opens in a few minutes.", names: ["glob", "minimatch"] });
+    const [d] = dispatched(g);
+    expect(d.body).toMatchObject({ event_type: "watchpost-lockfile-fix", client_payload: { repo: "acme/acme-notes", base: "main", sha: SHA, lockfile: "package-lock.json", packages: "glob minimatch" } });
+    // The pending entry is merged in with one statement (value || {...}), never read-then-write.
+    const w = f.writes.find((x) => x.table === settings && x.kind === "insert")!;
+    const upsert = w.calls.find((c) => c.method === "onConflictDoUpdate")?.args[0] as { set: { value: unknown } };
+    expect(sqlOf(upsert.set.value).sql).toContain("||");
+    expect(JSON.stringify(sqlOf(upsert.set.value).params)).toContain(`acme/acme-notes#${String(d.body!.client_payload && (d.body!.client_payload as { branch: string }).branch)}`);
+  });
+
+  it("refuses a second request while one waits (Review Focus 3)", async () => {
+    h.current = fakeDb([[writeAcc], [link], [{ value: { "acme/acme-notes#watchpost/deps-0a0b0c0d": { appId: APP } } }]]);
+    const g = github();
+    expect(await requestTransitiveFix(APP, REPO, { fetch: g.fetch })).toEqual({ ok: false, error: "A request for this app is already waiting for GitHub Actions." });
+    expect(dispatched(g)).toEqual([]);
+  });
+
+  it("refuses while any Watchbell PR is open in the folder", async () => {
+    h.current = fakeDb([[writeAcc], [link], [], [vuln("minimatch")]]);
+    const g = github({ pulls: [{ number: 12, title: "Watchbell: update next to 16.4.6 (security fix)", head: { ref: "watchpost/deps-0a0b0c0d", sha: "d".repeat(40), repo: { full_name: "acme/acme-notes" } }, base: { ref: "main" } }] });
+    expect(await requestTransitiveFix(APP, REPO, { fetch: g.fetch })).toEqual({ ok: false, error: "Pull request #12 of Watchbell is already open in acme-notes. Merge or close it first." });
+    expect(dispatched(g)).toEqual([]);
+  });
+
+  it("refuses lockfile version 1, a pnpm lockfile, no actions repository and no PR-write token", async () => {
+    h.current = fakeDb([[writeAcc], [link], [], [vuln("minimatch")]]);
+    const v1 = github({ lock: JSON.stringify({ lockfileVersion: 1, dependencies: {} }) });
+    expect(await requestTransitiveFix(APP, REPO, { fetch: v1.fetch })).toEqual({ ok: false, error: "Lockfile version 1: run npm install once with npm 7 or newer, then ask again." });
+    expect(dispatched(v1)).toEqual([]);
+    h.current = fakeDb([[writeAcc], [{ ...link, lockfilePath: "pnpm-lock.yaml" }]]);
+    expect(await requestTransitiveFix(APP, REPO, { fetch: github().fetch })).toEqual({ ok: false, error: "Only package-lock.json can be fixed this way for now." });
+    h.actions.mockResolvedValue(null);
+    h.current = fakeDb([[writeAcc]]);
+    expect(await requestTransitiveFix(APP, REPO, { fetch: github().fetch })).toEqual({ ok: false, error: "Fixing transitive packages needs GitHub Actions: set the actions repository in Settings › Lockfile via GitHub Actions." });
+    h.current = fakeDb([[]]);
+    expect(await requestTransitiveFix(APP, REPO, { fetch: github().fetch })).toEqual({ ok: false, error: NEED_WRITE_TOKEN });
+  });
+
+  it("says nothing to fix, and refuses an existing branch and a failed dispatch", async () => {
+    h.current = fakeDb([[writeAcc], [link], [], [vuln("next", { direct: true })]]);
+    expect(await requestTransitiveFix(APP, REPO, { fetch: github().fetch })).toEqual({ ok: false, error: "Nothing to fix: no transitive package has a fixed version for its open advisories." });
+    h.current = fakeDb([[writeAcc], [link], [], [vuln("minimatch")]]);
+    expect(await requestTransitiveFix(APP, REPO, { fetch: github({ branchExists: true }).fetch })).toMatchObject({ ok: false, error: expect.stringMatching(/^Branch watchpost\/deps-[0-9a-f]{8} already exists\. Ask again after the next scan\.$/) });
+    h.current = fakeDb([[writeAcc], [link], [], [vuln("minimatch")]]);
+    const off = github({ dispatch: 404 });
+    expect(await requestTransitiveFix(APP, REPO, { fetch: off.fetch })).toMatchObject({ ok: false, error: expect.stringMatching(/^GitHub Actions couldn't be reached: /) });
+  });
+
+  it("refuses bad ids before reading anything", async () => {
+    h.current = fakeDb([]);
+    expect(await requestTransitiveFix("nope", REPO)).toEqual({ ok: false, error: "Something in that request wasn't valid." });
+  });
+});
+
+it("keeps the pending key name the settle step reads", () => {
+  expect(PENDING_KEY).toBe("deps.transitivePending");
+});
+
+describe("requestTransitiveFix, final review fixes (1.8.8)", () => {
+  const pr = (n: number, title: string) => ({ number: n, title, head: { ref: "watchpost/deps-0a0b0c0d", sha: "d".repeat(40), repo: { full_name: "acme/acme-notes" } }, base: { ref: "main" } });
+  const web = { ...link, meta: { rootDirectory: "apps/web" }, lockfilePath: "package-lock.json" };
+  it("with the root lockfile shared by a workspace app, any open Watchbell PR blocks (I3)", async () => {
+    h.current = fakeDb([[writeAcc], [web], [], [vuln("minimatch")]]);
+    const g = github({ pulls: [pr(12, "Watchbell: update next to 16.4.6 (security fix)")] });
+    expect(await requestTransitiveFix(APP, REPO, { fetch: g.fetch })).toEqual({ ok: false, error: "Pull request #12 of Watchbell is already open in acme-notes. Merge or close it first." });
+    expect(dispatched(g)).toEqual([]);
+  });
+
+  it("an open transitive PR of another folder blocks too (I3)", async () => {
+    h.current = fakeDb([[writeAcc], [link], [], [vuln("minimatch")]]);
+    const g = github({ pulls: [pr(14, "Watchbell: update 2 vulnerable packages in apps/admin (transitive)")] });
+    expect(await requestTransitiveFix(APP, REPO, { fetch: g.fetch })).toEqual({ ok: false, error: "Pull request #14 of Watchbell is already open in acme-notes. Merge or close it first." });
+  });
+
+  it("remembers the app's folder and clears a late entry of the same branch (I3, I5)", async () => {
+    const f = fakeDb([[writeAcc], [link], [], [vuln("minimatch")]]);
+    h.current = f;
+    const g = github();
+    expect(await requestTransitiveFix(APP, REPO, { fetch: g.fetch })).toMatchObject({ ok: true });
+    const writes = f.writes.filter((x) => x.table === settings);
+    const drop = writes.find((x) => x.kind === "update");
+    expect(drop).toBeDefined();
+    expect(sqlOf((drop!.calls.find((c) => c.method === "set")!.args[0] as { value: unknown }).value).sql).toContain(" - ");
+    const upsert = writes.find((x) => x.kind === "insert")!.calls.find((c) => c.method === "onConflictDoUpdate")?.args[0] as { set: { value: unknown } };
+    expect(JSON.stringify(sqlOf(upsert.set.value).params)).toContain('\\"dir\\":null');
+  });
+});

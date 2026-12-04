@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { FIX_EVENT, type FixPayload } from "@/lib/deps/actions-lockfile";
 import { isOwnBranch } from "@/lib/deps/bump";
 import { isFullName, isGitRef, repoPath } from "./github";
 import type { Failure, FetchOpts, Result } from "./http";
@@ -12,7 +13,7 @@ import type { Failure, FetchOpts, Result } from "./http";
 // default branch.
 
 const API = "https://api.github.com";
-type Method = "GET" | "POST" | "PUT";
+type Method = "GET" | "POST" | "PUT" | "DELETE";
 
 export const WRITE_SCOPE_ERROR = "The GitHub PR-write token can't do this (403). It needs Contents and Pull requests: Read and write on this repository.";
 
@@ -300,3 +301,20 @@ export async function dispatchLockfile(token: string, actionsRepo: string, paylo
   const r = await call("POST", `/repos/${actionsRepo}/dispatches`, token, { event_type: "watchpost-lockfile", client_payload: payload }, opts);
   return r.ok ? { ok: true, data: true } : r;
 }
+
+// Watchbell 1.8.8: the transitive fix. The event goes to the same actions repository as the lockfile updates.
+export async function dispatchLockfileFix(token: string, actionsRepo: string, payload: FixPayload, opts: FetchOpts = {}): Promise<Result<true>> {
+  if (!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(actionsRepo)) return badRepo;
+  const r = await call("POST", `/repos/${actionsRepo}/dispatches`, token, { event_type: FIX_EVENT, client_payload: payload }, opts);
+  return r.ok ? { ok: true, data: true } : r;
+}
+
+// Owner 2a (1.8.8): Watchbell deletes its own watchpost/deps-… branch when it won't open a PR for it. Refused before
+// any request for any other name. 422 = the ref is already gone; a 404 stays a failure (it can mean lost access).
+export async function deleteBranch(token: string, fullName: string, branch: string, opts: FetchOpts = {}): Promise<Result<true>> {
+  if (!isFullName(fullName) || !isOwnBranch(branch, "")) return badRepo;
+  const r = await call("DELETE", `/repos/${repoPath(fullName)}/git/refs/heads/${branch}`, token, undefined, opts);
+  if (r.ok || r.status === 422) return { ok: true, data: true };
+  return r;
+}
+

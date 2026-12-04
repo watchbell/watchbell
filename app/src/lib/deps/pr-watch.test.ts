@@ -19,6 +19,12 @@ describe("watchStep", () => {
     expect(watchStep(w({ smoke: { mode: "logs", result: "wait", reason: null } }))).toEqual({ kind: "wait", stage: "smoke", reason: null });
     expect(watchStep(w())).toEqual({ kind: "merge" });
   });
+  it("a manual-only PR stops at ready-manual even with auto-rollback on (1.8.8 transitive fix, Review Focus 5)", () => {
+    const stop = { kind: "stop", stage: "ready-manual", reason: "transitive fix: checks, preview and smoke passed; merge it yourself" };
+    expect(watchStep(w({ manualOnly: true }))).toEqual(stop);
+    expect(watchStep(w({ manualOnly: true, autoRollbackOn: false }))).toEqual(stop);
+    expect(watchStep(w({ manualOnly: true, checks: "pending" }))).toEqual({ kind: "wait", stage: "checks", reason: null });
+  });
   it("fail: CI, a conflict, a failed preview, a failed smoke test", () => {
     expect(watchStep(w({ checks: "failure" }))).toEqual({ kind: "stop", stage: "failed", reason: "CI failed" });
     expect(watchStep(w({ pr: { state: "open", merged: false, mergeable: false, headSha: SHA } }))).toMatchObject({ kind: "stop", reason: "conflicts with the main branch" });

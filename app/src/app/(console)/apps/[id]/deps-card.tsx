@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import { DEPS_COPY } from "@/lib/copy/edition";
 import { depsCoverage, NOT_SCANNED_TEXT } from "@/lib/deps/coverage";
 import { DepsScanButton } from "./deps-scan-button";
+import { TransitiveFixButton } from "./transitive-fix-button";
 
 // Details → Dependencies (Stage 9 slice 5): the linked repository's lockfile against OSV.dev (and Dependabot when the
 // token may read it). The page only reads ops.dependency_*; the daily job and Scan now write them. A fix is proposed in
@@ -83,6 +84,7 @@ export function DependenciesCard({ app, view, canAct, owner, now, devopsOff = fa
                 {owner && !view.writeConnected && <> It needs the <Link href="/connections?provider=github_write">GitHub (PR write)</Link> token.</>}
               </p>
             )}
+            {owner && view.transitive && view.transitive.fixable > 0 && <TransitiveFix appId={app.id} t={view.transitive} now={now} />}
           </>
         )}
       </div>
@@ -130,3 +132,22 @@ function SeverityCounts({ vulns }: { vulns: AppDepsView["vulns"] }) {
     </span>
   );
 }
+
+// Watchbell 1.8.8: the owner's transitive fix: the button, or why it can't run, or the request on its way; and the last
+// outcome (a day).
+function TransitiveFix({ appId, t, now }: { appId: string; t: NonNullable<AppDepsView["transitive"]>; now: Date }) {
+  return (
+    <div className="mt-3 flex flex-col gap-1.5 text-[12.5px]">
+      <p className="text-ink-soft">{t.fixable} transitive package{t.fixable === 1 ? " has" : "s have"} a fixed version: one pull request can update them in the lockfile only.</p>
+      {t.waiting ? (
+        <p className="text-ink-soft">Waiting for GitHub Actions to update the lockfile… the pull request opens in a few minutes.</p>
+      ) : t.blocker ? (
+        <p className="text-ink-faint">{t.blocker}</p>
+      ) : (
+        <div><TransitiveFixButton appId={appId} /></div>
+      )}
+      {t.outcome && <p className="text-ink-faint">{t.outcome.text} · {ago(t.outcome.at, now)}</p>}
+    </div>
+  );
+}
+

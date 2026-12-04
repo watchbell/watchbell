@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("./deps-scan-button", () => ({ DepsScanButton: () => null }));
+vi.mock("./transitive-fix-button", () => ({ TransitiveFixButton: () => "[Fix transitive packages in a PR]" }));
 
 import type { AppDepsView } from "@/lib/data/deps-db";
 import { DependenciesCard } from "./deps-card";
@@ -86,3 +87,30 @@ describe("DependenciesCard: 'Not scanned' with the reason, never a false 'None k
     expect(html).toContain("Scans pause while DevOps is off");
   });
 });
+
+// Watchbell 1.8.8: the transitive fix on the card (owner only).
+describe("DependenciesCard: Fix transitive packages in a PR (1.8.8)", () => {
+  const scan = { scannedAt: now, lockfilePath: "package-lock.json", packageCount: 734, error: null, note: null };
+  const vulns = [{ package: "minimatch", installedVersion: "11.0.4", vulnId: "GHSA-cf2h", severity: "high" as const, fixedVersion: "11.0.7", summary: "s", aliases: [], dev: false, direct: false, firstSeenAt: now }];
+  const t = (o: Partial<NonNullable<AppDepsView["transitive"]>> = {}) => ({ ...view(scan), vulns, transitive: { fixable: 1, blocker: null, waiting: false, outcome: null, ...o } });
+  const as = (v: AppDepsView, owner: boolean) => renderToStaticMarkup(h(DependenciesCard, { app: { id: "a1", name: "acme-notes" }, view: v, canAct: true, owner, now }));
+
+  it("offers the transitive fix to the owner only, or says why not", () => {
+    expect(as(t(), true)).toContain("[Fix transitive packages in a PR]");
+    expect(as(t(), false)).not.toContain("Fix transitive packages");
+    const blocked = as(t({ blocker: "Only package-lock.json can be fixed this way for now." }), true);
+    expect(blocked).toContain("Only package-lock.json can be fixed this way for now.");
+    expect(blocked).not.toContain("[Fix transitive packages in a PR]");
+    expect(as(t({ fixable: 0 }), true)).not.toContain("Fix transitive packages");
+  });
+
+  it("shows the request waiting, and the last outcome", () => {
+    const waiting = as(t({ waiting: true }), true);
+    expect(waiting).toContain("Waiting for GitHub Actions to update the lockfile");
+    expect(waiting).not.toContain("[Fix transitive packages in a PR]");
+    const done = as(t({ outcome: { at: new Date(now.getTime() - 5 * 60_000), text: "Pull request #9 opened: 2 packages fixed.", pr: 9 } }), true);
+    expect(done).toContain("Pull request #9 opened: 2 packages fixed.");
+    expect(done).toContain("5 min ago");
+  });
+});
+

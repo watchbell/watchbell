@@ -27,6 +27,7 @@ import { aliasBook, databaseOptions, listDomains } from "@/lib/data/cached";
 import { listDeployments } from "@/lib/data/deployments-db";
 import { appMetrics, productionDeploys } from "@/lib/data/metrics-db";
 import { appDepsView } from "@/lib/data/deps-db";
+import { transitiveView } from "@/lib/data/deps-transitive";
 import { pausedSections } from "@/lib/data/sections-db";
 import { type AppRepoView, appRepoView } from "@/lib/data/github-db";
 import { readEol } from "@/lib/data/network-db";
@@ -106,6 +107,13 @@ export default async function AppPage({ params, searchParams }: { params: Promis
     currentWorkspace(), // 1.8: the app's workspace, named next to the title
   ]);
   if (!app) notFound();
+  // 1.8.8: the owner's "Fix transitive packages in a PR" line on the Dependencies card (two settings reads).
+  const deps = depsView?.repo && member.role === "owner"
+    ? {
+      ...depsView,
+      transitive: await transitiveView(id, { vulns: depsView.vulns, lockfilePath: depsView.scan?.lockfilePath ?? null, writeConnected: depsView.writeConnected }).catch(() => undefined),
+    }
+    : depsView;
   const stored = await recsRead;
   // Privacy: databases by alias, no emails, in the Advisor's text and the "Open in" menu (lib/view/display-name.ts).
   const recs = stored && stored.map((r) => hideRec(r, book));
@@ -219,9 +227,9 @@ export default async function AppPage({ params, searchParams }: { params: Promis
           <div className="mt-4">
             <SecurityCard app={{ id: app.id, name: app.name }} security={app.security} canAct={act && !app.gone} now={now} eol={eol} />
           </div>
-          {depsView && repoView && (repoView.connected || repoView.link) && (
+          {deps && repoView && (repoView.connected || repoView.link) && (
             <div className="mt-4">
-              <DependenciesCard app={{ id: app.id, name: app.name }} view={depsView} canAct={act && !app.gone} owner={member.role === "owner"} now={now} devopsOff={offSections.has("devops")} />
+              <DependenciesCard app={{ id: app.id, name: app.name }} view={deps} canAct={act && !app.gone} owner={member.role === "owner"} now={now} devopsOff={offSections.has("devops")} />
             </div>
           )}
           {act && !app.gone && (

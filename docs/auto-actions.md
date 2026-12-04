@@ -12,6 +12,7 @@ yourself, with you as the actor.
 - [Safe auto-run](#safe-auto-run)
 - [Auto-rollback after a bad deploy](#auto-rollback-after-a-bad-deploy)
 - [Automatic security fixes](#automatic-security-fixes)
+- [Fixing transitive packages](#fixing-transitive-packages)
 - [Where to see what happened](#where-to-see-what-happened)
 
 ## Which alerts propose what
@@ -228,6 +229,30 @@ Actions workflow that does it. After opening an update pull request, Watchbell a
 `npm install --package-lock-only --ignore-scripts` on the pull request's branch and push the new lockfile (free, runs
 on GitHub, install scripts off). It uses the same PR-write token, stored there as the repository secret
 `WATCHBELL_PR_TOKEN`.
+
+## Fixing transitive packages
+
+Most vulnerable packages are **transitive**: a dependency of a dependency, not listed in `package.json`, so an update
+PR can't raise them. On an app's **Dependencies** card, the owner sees **Fix transitive packages in a PR** when such
+packages have a fixed version.
+
+- Watchbell asks your actions repository (Settings › Lockfile via GitHub Actions) to run
+  `npm update <names> --package-lock-only --ignore-scripts` on a new `watchpost/deps-…` branch. Production and dev-only
+  packages go together, at most 50 names a request.
+- A few minutes later Watchbell reads the lockfile it pushed and opens **one pull request per app** that changes only
+  `package-lock.json`. It lists each package `before → after` with its advisories, and what is still open:
+  **needs its parent updated** (the fix is outside the range the parent package allows) or **partly fixed** (some
+  copies are still below the fix).
+- Watchbell watches the PR through the checks, the Vercel preview and the smoke test, and stops at **ready to merge**:
+  it never merges a transitive fix itself, whatever **Automatic security fixes** says. You merge it on GitHub.
+- When nothing would be fixed, or GitHub Actions pushes after the 10-minute wait, Watchbell deletes the branch it asked
+  for and says so on the card.
+- Only `package-lock.json` version 2 or 3 for now (npm 7 or newer). pnpm, yarn, bun and lockfile version 1 get a
+  reason instead of the button. While a Watchbell PR is open in the app's folder (or anywhere in the repository when
+  the app shares the root lockfile), a new request is refused, and an update PR waits while a transitive one is open
+  in the repository: two PRs would rewrite the same lockfile.
+- **Once:** the workflow gained a second job in 1.8.8. Copy it again from Settings › Lockfile via GitHub Actions into
+  your actions repository.
 
 ## Where to see what happened
 

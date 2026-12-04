@@ -5,6 +5,7 @@ import { accounts, appRepos, appSecurity, dependencyPrs, dependencyScans, depend
 import type { ActionResult } from "@/lib/action";
 import { openOrNull } from "@/lib/crypto";
 import { autoPick, installedOf, overlappingPr, sameMajor } from "@/lib/deps/auto-policy";
+import { isTransitivePr } from "@/lib/deps/transitive";
 import { applyBumps, branchName, commitMessage, isOwnBranch, planBumps, prBody, prTitle } from "@/lib/deps/bump";
 import { type FrameworkPlan, frameworkPlan, withCompanions } from "@/lib/deps/framework";
 import { cleanRootDir, inDir, unusableRootDir } from "@/lib/deps/root-dir";
@@ -84,6 +85,31 @@ export async function prBase(
   return { ok: true, data: { base: defaultBranch, head: await branchHead(token, fullName, defaultBranch, o) } };
 }
 
+// The app and the repository a PR goes to (bumpPrAs; the transitive fix, 1.8.8): the app must still be linked to that
+// repository, and the repository still shared. Watchbell 1.2: the app's Vercel Root Directory (a monorepo's "apps/web"),
+// else the root. A Root Directory the sync couldn't use (vercel.ts rootDirectoryUnsupported) is refused rather than taken
+// as the root (review T1).
+export type PrTarget = {
+  app: string; meta: Record<string, unknown>; fullName: string; owner: string; lockfilePath: string | null; lockfileSha: string | null; dir: string | null;
+};
+export async function loadPrTarget(appId: string, repoId: string): Promise<PrTarget | { refuse: string }> {
+  const [row] = await db().select({
+    app: resources.name, meta: resources.meta, fullName: githubRepos.fullName, owner: githubRepos.owner, goneAt: githubRepos.goneAt, lockfilePath: dependencyScans.lockfilePath,
+    lockfileSha: dependencyScans.lockfileSha,
+  })
+    .from(appRepos).innerJoin(githubRepos, eq(githubRepos.id, appRepos.repoId)).innerJoin(resources, eq(resources.id, appRepos.appId))
+    .leftJoin(dependencyScans, eq(dependencyScans.repoId, appRepos.repoId))
+    .where(and(eq(appRepos.appId, appId), eq(appRepos.repoId, repoId))).limit(1);
+  if (!row || row.goneAt) return { refuse: STALE };
+  const meta = (row.meta ?? {}) as Record<string, unknown>;
+  const odd = unusableRootDir(meta.rootDirectoryUnsupported);
+  if (odd) return { refuse: `The Vercel Root Directory "${odd}" of ${row.app} couldn't be used (Watchbell reads plain folder names, at most 4 deep). Update its package.json yourself.` };
+  return {
+    app: row.app, meta, fullName: row.fullName, owner: row.owner, lockfilePath: row.lockfilePath ?? null, lockfileSha: row.lockfileSha ?? null,
+    dir: cleanRootDir(meta.rootDirectory),
+  };
+}
+
 // The warning on top of an update PR whose base isn't what production was built from (opened as a draft).
 export const prWarning = (why: string): string =>
   `> [!WARNING]\n> ${why} Check where production is built from before you merge; Watchbell won't merge this pull request itself.\n\n`;
@@ -96,21 +122,10 @@ export async function bumpPrAs(actor: Actor, appId: string, repoId: string, fin:
   if (acc === null) return fin(refuse(NEED_WRITE_TOKEN), actor, "");
   if (acc === "unreadable") return fin(refuse("Can't read the stored GitHub PR-write credential. Replace it on Connections."), actor, "");
 
-  // The app must still be linked to that repository (the proposal's target), and the repository still shared.
-  const [row] = await db().select({
-    app: resources.name, meta: resources.meta, fullName: githubRepos.fullName, owner: githubRepos.owner, goneAt: githubRepos.goneAt, lockfilePath: dependencyScans.lockfilePath,
-    lockfileSha: dependencyScans.lockfileSha,
-  })
-    .from(appRepos).innerJoin(githubRepos, eq(githubRepos.id, appRepos.repoId)).innerJoin(resources, eq(resources.id, appRepos.appId))
-    .leftJoin(dependencyScans, eq(dependencyScans.repoId, appRepos.repoId))
-    .where(and(eq(appRepos.appId, appId), eq(appRepos.repoId, repoId))).limit(1);
-  if (!row || row.goneAt) return fin(refuse(STALE), actor, acc.id);
-  // Watchbell 1.2: the package.json in the app's Vercel Root Directory (a monorepo's "apps/web"), else the root's. A Root
-  // Directory the sync couldn't use (vercel.ts rootDirectoryUnsupported) is refused rather than taken as the root (review T1).
-  const meta = (row.meta ?? {}) as Record<string, unknown>;
-  const odd = unusableRootDir(meta.rootDirectoryUnsupported);
-  if (odd) return fin(refuse(`The Vercel Root Directory "${odd}" of ${row.app} couldn't be used (Watchbell reads plain folder names, at most 4 deep). Update its package.json yourself.`), actor, acc.id);
-  const dir = cleanRootDir(meta.rootDirectory);
+  const target = await loadPrTarget(appId, repoId);
+  if ("refuse" in target) return fin(refuse(target.refuse), actor, acc.id);
+  const { meta, dir } = target;
+  const row = target;
   const manifestPath = inDir(dir, "package.json");
   const where = dir ? `in ${dir}` : "at the repository root";
   let plan: { upgrades: Upgrade[]; installed: Map<string, string> };
@@ -182,6 +197,10 @@ export async function bumpPrAs(actor: Actor, appId: string, repoId: string, fin:
   // read from their title, which also names the folder: auto-policy.ts prDir).
   const openPrs = await openWatchpostPulls(acc.token, row.fullName, o);
   if (!openPrs.ok) return fin({ done: false, failed: openPrs, audit: { message: `Package update PR failed · ${row.app}`, resourceId: appId } }, actor, acc.id);
+  // 1.8.8: a transitive fix rewrites a lockfile this PR's may share (a workspace's apps share the root's), so no update
+  // PR while one is open anywhere in the repository (final review I3).
+  const transitive = openPrs.data.find((p) => isTransitivePr(p.title));
+  if (transitive) return fin(refuse(`Pull request #${transitive.number} for transitive packages is already open in ${row.app}. Merge or close it first.`), actor, acc.id);
   if (openPrs.data.length) {
     const ours = await db().select({ number: dependencyPrs.number, packages: dependencyPrs.packages }).from(dependencyPrs)
       .where(and(eq(dependencyPrs.repoId, repoId), inArray(dependencyPrs.number, openPrs.data.map((p) => p.number))));

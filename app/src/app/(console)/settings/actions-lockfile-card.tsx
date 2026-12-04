@@ -27,6 +27,8 @@ export async function ActionsLockfileCard() {
         <li>Save the repository name here:</li>
       </ol>
       <div className="mt-2"><ActionsRepoForm current={actionsRepo} /></div>
+      {/* 1.8.8: the fix job (Dependencies › Fix transitive packages in a PR). */}
+      <p className="mt-3 text-[12.5px] text-ink-faint">Since 1.8.8 the workflow has a second job, for <span className="text-ink-soft">Fix transitive packages in a PR</span> on an app&apos;s Dependencies card. If you added it before, copy it again.</p>
     </Card>
   );
 }

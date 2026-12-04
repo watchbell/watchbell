@@ -1,4 +1,6 @@
 import "server-only";
+import { settleTransitive } from "@/lib/data/deps-transitive";
+import { isTransitivePr } from "@/lib/deps/transitive";
 import { and, asc, eq, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { db } from "@/db/client";
 import { dependencyPrs, dependencyScans, githubRepos, monitors, resources } from "@/db/schema";
@@ -257,7 +259,8 @@ export async function watchDepPrs(now: Date, deadline: number, deps: WatchDeps =
   const book = await deps.book().catch(() => EMPTY_BOOK);
   for (const row of rows) {
     if (left() < MIN_LEFT_MS) break;
-    if (!row.auto && !security?.enabled) continue;
+    // 1.8.8 (owner 1b): a transitive fix PR is watched whatever the toggle says, and never merged (manualOnly).
+    if (!row.auto && !security?.enabled && !isTransitivePr(row.title)) continue;
     try {
       const step = await oneRound(row, now, token, rollback?.enabled === true, deps);
       if (!step) continue;
@@ -333,6 +336,7 @@ async function oneRound(row: Row, now: Date, token: string, rollbackOn: boolean,
   const step = watchStep({
     now, openedAt: row.openedAt, pr: { state: pr.data.state, merged: pr.data.merged, mergeable: pr.data.mergeable, headSha: pr.data.headSha, base: pr.data.base },
     recordedSha: row.headSha, recordedBase: row.baseBranch, checks: verdict, preview, smoke, autoRollbackOn: rollbackOn,
+    manualOnly: isTransitivePr(row.title),
   });
   return { step, smoke, previewReadyAt: preview.readyAt, headSha: pr.data.headSha };
 }
@@ -473,8 +477,16 @@ export async function depPrMinuteStep(now: Date, ctx?: { deadline?: number }, pa
   if (!watchDue(now, lastWatch)) return;
   if ((await paused()).has("devops")) return;
   lastWatch = now.getTime();
+  const deadline = ctx?.deadline ?? now.getTime() + 50_000;
+  // 1.8.8: transitive fix requests first (their PRs are opened here), before the watcher's early returns.
   try {
-    const r = await watchDepPrs(now, ctx?.deadline ?? now.getTime() + 50_000);
+    const t = await settleTransitive(now, deadline);
+    if (t.opened || t.deleted || t.expired) console.log(`deps/transitive: ${t.opened} opened, ${t.deleted} branches deleted, ${t.expired} gave up`);
+  } catch (e) {
+    console.warn("deps/transitive failed:", e instanceof Error ? e.name : "error");
+  }
+  try {
+    const r = await watchDepPrs(now, deadline);
     if (r.watched) console.log(`deps/watch: ${r.watched} PR, ${r.merged} merged, ${r.stopped} stopped`);
   } catch (e) {
     console.warn("deps/watch failed:", e instanceof Error ? e.name : "error");

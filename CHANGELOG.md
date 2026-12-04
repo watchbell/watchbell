@@ -2,6 +2,24 @@
 
 All notable changes to Watchbell are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.8.8
+
+Fix transitive packages from the console.
+
+### Added
+
+- **Fix transitive packages in a PR:** on an app's Dependencies card, the owner asks Watchbell to fix the advisories of
+  packages that aren't in `package.json` (production and dev-only together). Your actions repository runs
+  `npm update <names> --package-lock-only --ignore-scripts` on a new branch; Watchbell opens one lockfile-only pull
+  request per app with each package `before → after` and what is still open, watches its checks, preview and smoke
+  test, and stops at ready to merge (it never merges it). A branch it won't open a PR for is deleted. npm
+  `package-lock.json` version 2 or 3 only. See [Auto-actions › Fixing transitive packages](docs/auto-actions.md#fixing-transitive-packages).
+
+### Upgrading
+
+Copy the lockfile workflow again (Settings › Lockfile via GitHub Actions) into your actions repository: it has a second
+job. No migrations.
+
 ## 1.8.7
 
 The small fixes left from the review of 1.8.6, and two older ones.

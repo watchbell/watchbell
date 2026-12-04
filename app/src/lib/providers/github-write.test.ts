@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { dependabotAlerts, rootFiles } from "./github-deps";
 import {
-  branchHead, commitFiles, createBranch, createPull, lockfileAt, manifestAt, mergeWatchpostPull, openPull, pullCommits, pullFiles, putManifest, putNewFile, repoInfo, tokenLogin, WRITE_SCOPE_ERROR,
+  branchHead, commitFiles, createBranch, createPull, deleteBranch, dispatchLockfileFix, lockfileAt, manifestAt, mergeWatchpostPull, openPull, pullCommits, pullFiles, putManifest, putNewFile, repoInfo, tokenLogin, WRITE_SCOPE_ERROR,
 } from "./github-write";
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -174,5 +174,28 @@ describe("putNewFile", () => {
     expect((await createPull("t", "o/r", BF, "main", "t", "b", { fetch: r.fetch })).ok).toBe(true);
     expect(await putManifest("t", "o/r", BF, "main", "{}", SHA, "m", { fetch: r.fetch })).toMatchObject({ ok: false, kind: "format" });
     expect(await mergeWatchpostPull("t", "o/r", 3, BF, "main", SHA, "t", { fetch: r.fetch })).toMatchObject({ ok: false, kind: "format" });
+  });
+});
+
+// Watchbell 1.8.8: the transitive fix's two GitHub calls.
+describe("github-write: transitive fix", () => {
+  it("deletes only its own branch, and treats an already-gone one (422) as done", async () => {
+    const r = recorder(() => json({}, 422));
+    expect(await deleteBranch("t", "o/r", "main", { fetch: r.fetch })).toMatchObject({ ok: false, kind: "format" });
+    expect(await deleteBranch("t", "../x", BRANCH, { fetch: r.fetch })).toMatchObject({ ok: false });
+    expect(r.seen).toEqual([]);
+    expect(await deleteBranch("t", "o/r", BRANCH, { fetch: r.fetch })).toEqual({ ok: true, data: true });
+    expect(r.seen).toEqual([{ url: `https://api.github.com/repos/o/r/git/refs/heads/${BRANCH}`, method: "DELETE", body: null }]);
+    const gone = recorder(() => new Response(null, { status: 204 }));
+    expect(await deleteBranch("t", "o/r", BRANCH, { fetch: gone.fetch })).toEqual({ ok: true, data: true });
+    const lost = recorder(() => json({}, 404));
+    expect(await deleteBranch("t", "o/r", BRANCH, { fetch: lost.fetch })).toMatchObject({ ok: false, kind: "missing" });
+  });
+  it("dispatches the fix event with the payload as it is", async () => {
+    const r = recorder(() => new Response(null, { status: 204 }));
+    const payload = { repo: "o/r", base: "main", sha: SHA, branch: BRANCH, lockfile: "package-lock.json", packages: "glob minimatch" };
+    expect(await dispatchLockfileFix("t", "o/actions", payload, { fetch: r.fetch })).toEqual({ ok: true, data: true });
+    expect(r.seen).toEqual([{ url: "https://api.github.com/repos/o/actions/dispatches", method: "POST", body: { event_type: "watchpost-lockfile-fix", client_payload: payload } }]);
+    expect(await dispatchLockfileFix("t", "../x", payload, { fetch: r.fetch })).toMatchObject({ ok: false });
   });
 });
