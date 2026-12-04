@@ -30,7 +30,7 @@ permissions:
   pull-requests: write
 jobs:
   precheck:
-    uses: watchbell/watchbell/.github/workflows/precheck.yml@v1.8.6
+    uses: watchbell/watchbell/.github/workflows/precheck.yml@v1.8.7
     with:
       working-directory: .
 ```

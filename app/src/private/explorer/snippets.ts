@@ -2,13 +2,14 @@ import { type ApiOp, bearerEnvOf } from "@/private/openapi/operations";
 import type { Row } from "./request";
 
 // Copy-paste snippets for one request (pure). The key and any heartbeat token are NEVER written into a snippet: they
-// are read from an environment variable (WATCHBELL_API_KEY, HEARTBEAT_TOKEN), so a snippet is safe to paste anywhere.
+// are read from an environment variable (WATCHBELL_API_KEY, HEARTBEAT_TOKEN, or the operation's own tokenEnv such as
+// ALERTMANAGER_TOKEN), so a snippet is safe to paste anywhere.
 
 export type Snippet = { label: string; code: string };
 export type SnippetRequest = { path?: Record<string, string>; query?: Row[]; headers?: Row[]; body?: string };
 
 type Part = { lit: string } | { env: string };
-const TOKEN_ENV = "HEARTBEAT_TOKEN";
+const DEFAULT_TOKEN_ENV = "HEARTBEAT_TOKEN";
 
 function urlParts(op: ApiOp, origin: string, req: SnippetRequest): Part[] {
   const parts: Part[] = [];
@@ -21,7 +22,7 @@ function urlParts(op: ApiOp, origin: string, req: SnippetRequest): Part[] {
   for (const p of op.params.filter((x) => x.in === "path")) {
     const at = rest.indexOf(`{${p.name}}`);
     push({ lit: rest.slice(0, at) });
-    if (p.secret) push({ env: TOKEN_ENV });
+    if (p.secret) push({ env: op.tokenEnv ?? DEFAULT_TOKEN_ENV });
     else push({ lit: encodeURIComponent((req.path?.[p.name] ?? "").trim() || p.example || `{${p.name}}`) });
     rest = rest.slice(at + p.name.length + 2);
   }

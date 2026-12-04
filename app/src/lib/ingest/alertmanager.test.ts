@@ -103,3 +103,16 @@ describe("parseAlertmanager (webhook version 4)", () => {
     expect(a.labels.note).toHaveLength(200);
   });
 });
+
+describe("parseAlertmanager drops NUL characters (final review 1.8.7)", () => {
+  it("keeps no \\u0000 in the labels, the title or the message, which Postgres would refuse to store", () => {
+    const r = parseAlertmanager(body([alert({ labels: { alertname: "High\u0000Rate", job: "pos\u0000api", team: "a\u0000b" }, annotations: { summary: "5xx\u0000 above" } })]), now);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const [a] = r.alerts;
+    expect(JSON.stringify(a)).not.toContain("\\u0000");
+    expect(a.title).toBe("HighRate · posapi");
+    expect(a.labels.team).toBe("ab");
+    expect(a.message).toBe("5xx above");
+  });
+});

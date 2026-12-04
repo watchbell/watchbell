@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alertmanagerYml, ingestUrl, maskedUrl, sourceState, WIZARD_POLL_MAX_MS, WIZARD_POLL_MS } from "./sources";
+import { alertmanagerYml, ingestUrl, maskedUrl, panelShown, sourceState, WIZARD_POLL_MAX_MS, WIZARD_POLL_MS } from "./sources";
 
 const now = new Date("2026-11-25T10:00:00Z");
 const days = (n: number) => new Date(now.getTime() - n * 86_400_000);
@@ -46,5 +46,17 @@ describe("URLs and the alertmanager.yml snippet", () => {
 
   it("polls every 5 seconds for at most 2 minutes", () => {
     expect([WIZARD_POLL_MS, WIZARD_POLL_MAX_MS]).toEqual([5_000, 120_000]);
+  });
+});
+
+describe("panelShown (final review 1.8.7: the kept-mounted Sources tab)", () => {
+  const inPanel = (hidden: boolean) => ({ closest: (sel: string) => (sel === '[data-slot="tabs-content"]' ? { hasAttribute: (n: string) => n === "hidden" && hidden } : null) });
+  it("is false while the Sources panel is hidden behind another tab, so the wizard holds no refresh and doesn't poll", () => {
+    expect(panelShown(inPanel(true))).toBe(false);
+    expect(panelShown(inPanel(false))).toBe(true);
+  });
+  it("is true outside a tab panel and before the element exists", () => {
+    expect(panelShown({ closest: () => null })).toBe(true);
+    expect(panelShown(null)).toBe(true);
   });
 });

@@ -81,25 +81,41 @@ function splitWord(font: PDFFont, word: string, size: number, width: number): st
   return out;
 }
 
-// Greedy word wrap; returns the y after the last line. `maxLines` cuts a long text with "…" (review I-6).
-function para(c: Ctx, s: string, x: number, y: number, width: number, o: { size?: number; color?: ReturnType<typeof rgb>; lead?: number; maxLines?: number } = {}): number {
-  const size = o.size ?? 9.5;
-  const lead = o.lead ?? size * 1.45;
+// Greedy word wrap into at most `maxLines` lines; a longer text ends its last line with "…" (review I-6). 1.8.7 (final
+// review 1.8.4 M2): when " …" doesn't fit after that last line (a split word fills it), the line gives up characters
+// until "…" does, so it can't run past the margin.
+export function wrapLines(font: PDFFont, s: string, size: number, width: number, maxLines?: number): string[] {
   const lines: string[] = [];
   let line = "";
-  for (const word of s.split(/\s+/).flatMap((w) => splitWord(c.regular, w, size, width))) {
+  for (const word of s.split(/\s+/).flatMap((w) => splitWord(font, w, size, width))) {
     const next = line ? `${line} ${word}` : word;
-    if (c.regular.widthOfTextAtSize(next, size) > width && line) {
+    if (font.widthOfTextAtSize(next, size) > width && line) {
       lines.push(line);
       line = word;
     } else line = next;
   }
   if (line) lines.push(line);
-  const max = o.maxLines ?? lines.length;
-  lines.slice(0, max).forEach((l, i) => {
-    text(c, i === max - 1 && lines.length > max ? `${l} …` : l, x, y, { size, color: o.color });
+  const max = maxLines ?? lines.length;
+  if (lines.length <= max) return lines;
+  const kept = lines.slice(0, max);
+  let last = kept[max - 1];
+  if (font.widthOfTextAtSize(`${last} …`, size) <= width) last = `${last} …`;
+  else {
+    while (last.length > 1 && font.widthOfTextAtSize(`${last.trimEnd()}…`, size) > width) last = last.slice(0, -1);
+    last = `${last.trimEnd()}…`;
+  }
+  kept[max - 1] = last;
+  return kept;
+}
+
+// Draws wrapLines; returns the y after the last line.
+function para(c: Ctx, s: string, x: number, y: number, width: number, o: { size?: number; color?: ReturnType<typeof rgb>; lead?: number; maxLines?: number } = {}): number {
+  const size = o.size ?? 9.5;
+  const lead = o.lead ?? size * 1.45;
+  for (const l of wrapLines(c.regular, s, size, width, o.maxLines)) {
+    text(c, l, x, y, { size, color: o.color });
     y -= lead;
-  });
+  }
   return y;
 }
 

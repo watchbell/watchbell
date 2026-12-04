@@ -1,7 +1,7 @@
 "use client";
 
 import { IconArrowLeft, IconCheck } from "@tabler/icons-react";
-import { useEffect, useState, useTransition } from "react";
+import { type RefObject, useEffect, useRef, useState, useTransition } from "react";
 import { toast } from "sonner";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CopyButton } from "@/components/copy-button";
@@ -9,7 +9,7 @@ import { Button, Card } from "@/components/kit";
 import { useHoldRefresh } from "@/components/live";
 import { Status } from "@/components/status";
 import { cn } from "@/lib/utils";
-import { alertmanagerYml, WIZARD_POLL_MAX_MS, WIZARD_POLL_MS } from "@/lib/view/sources";
+import { alertmanagerYml, panelShown, WIZARD_POLL_MAX_MS, WIZARD_POLL_MS } from "@/lib/view/sources";
 import { revokeSourceAction, sendTestAlertAction, setupSourceAction, sourceStatusAction } from "./source-actions";
 
 // Watchbell 1.8.6: the owner's buttons and the 3-step set-up (mockup design Final). It stays at one place in the page,
@@ -18,33 +18,47 @@ import { revokeSourceAction, sendTestAlertAction, setupSourceAction, sourceStatu
 const STEPS = ["Get the URL", "Add it to Alertmanager", "Check it works"];
 type Wait = { state: "waiting" } | { state: "received"; title?: string } | { state: "timeout" };
 
+// Final review 1.8.7: whether the Sources tab panel this sits in shows (it stays mounted behind other tabs).
+function useShown(ref: RefObject<HTMLElement | null>): boolean {
+  const [shown, setShown] = useState(true);
+  useEffect(() => {
+    const panel = ref.current?.closest('[data-slot="tabs-content"]');
+    const read = () => setShown(panelShown(ref.current));
+    read();
+    if (!panel) return;
+    const watch = new MutationObserver(read);
+    watch.observe(panel, { attributes: true, attributeFilter: ["hidden"] });
+    return () => watch.disconnect();
+  }, [ref]);
+  return shown;
+}
+
 export function SourcePanel({ has }: { has: boolean }) {
   const [wiz, setWiz] = useState<{ url: string; since: string } | null>(null);
   const [step, setStep] = useState(1);
   const [pending, start] = useTransition();
-  useHoldRefresh(wiz !== null);
+  const box = useRef<HTMLDivElement>(null);
+  const shown = useShown(box);
+  useHoldRefresh(wiz !== null && shown);
 
   async function setup(): Promise<{ ok: boolean; message: string }> {
-    const since = new Date().toISOString();
     const r = await setupSourceAction();
     if (!r.ok || !r.data) return { ok: false, message: r.ok ? "Watchbell didn't send the URL back. Try again." : r.error };
-    setWiz({ url: r.data.url, since });
+    setWiz({ url: r.data.url, since: r.data.since }); // 1.8.7: the server's clock, the one the route stamps last seen with
     setStep(1);
     return { ok: true, message: "Copy the URL now: it's shown once." };
   }
 
-  if (wiz) return <Wizard url={wiz.url} since={wiz.since} step={step} setStep={setStep} close={() => setWiz(null)} />;
-
-  if (!has) {
-    return (
+  // One wrapper in every state, so useShown always finds the tab panel this sits in.
+  return <div ref={box} className="contents">{wiz
+    ? <Wizard url={wiz.url} since={wiz.since} step={step} setStep={setStep} shown={shown} close={() => setWiz(null)} />
+    : !has ? (
       <div>
         <Button variant="primary" disabled={pending} onClick={() => start(async () => { const r = await setup(); if (!r.ok) toast.error(r.message); })}>
           {pending ? "Making the URL…" : "Set up Alertmanager"}
         </Button>
       </div>
-    );
-  }
-  return (
+    ) : (
     <div className="flex flex-wrap gap-2">
       <ConfirmDialog
         trigger={<Button>Replace URL</Button>}
@@ -66,16 +80,17 @@ export function SourcePanel({ has }: { has: boolean }) {
         if (r.ok) toast.success(r.message ?? "Test alert sent."); else toast.error(r.error);
       })}>Send a test alert</Button>
     </div>
-  );
+  )}</div>;
 }
 
-function Wizard({ url, since, step, setStep, close }: { url: string; since: string; step: number; setStep: (n: number) => void; close: () => void }) {
+function Wizard({ url, since, step, setStep, shown, close }: { url: string; since: string; step: number; setStep: (n: number) => void; shown: boolean; close: () => void }) {
   const [wait, setWait] = useState<Wait>({ state: "waiting" });
   const [round, setRound] = useState(0);
 
-  // Step 3 only: ask every WIZARD_POLL_MS until it arrived or WIZARD_POLL_MAX_MS passed; stop when the step closes.
+  // Step 3 only: ask every WIZARD_POLL_MS until it arrived or WIZARD_POLL_MAX_MS passed; stop when the step closes or
+  // its tab is hidden (final review 1.8.7), and start the 2 minutes again when it shows.
   useEffect(() => {
-    if (step !== 3) return;
+    if (step !== 3 || !shown || wait.state !== "waiting") return;
     let stopped = false;
     const started = Date.now();
     const tick = async () => {
@@ -88,7 +103,7 @@ function Wizard({ url, since, step, setStep, close }: { url: string; since: stri
     const id = setInterval(tick, WIZARD_POLL_MS);
     void tick();
     return () => { stopped = true; clearInterval(id); };
-  }, [step, since, round]);
+  }, [step, since, round, shown, wait.state]);
 
   const yml = alertmanagerYml(url);
   const done = (i: number) => i + 1 < step || (i === 2 && wait.state === "received");

@@ -25,11 +25,11 @@ describe("Alerts › Sources", () => {
 
   it("shows an active source's facts, the last alerts received, and the owner's buttons", () => {
     const out = html();
-    for (const s of ["active", "https://ops.example.com/api/alertmanager/am_8f2k…", "146 alerts · 0 refused", "120 alerts a minute · 256 KB a call", "HighErrorRate · pos-api", "Replace URL", "Revoke", "Send a test alert", "How alerts map"]) {
+    for (const s of ["active", "https://ops.example.com/api/alertmanager/am_8f2k…", "146 alerts received · 0 calls refused", "120 alerts a minute · 256 KB a call", "HighErrorRate · pos-api", "Replace URL", "Revoke", "Send a test alert", "How alerts map"]) {
       expect(out).toContain(s);
     }
     const viewer = html({ owner: false });
-    expect(viewer).toContain("146 alerts · 0 refused");
+    expect(viewer).toContain("146 alerts received · 0 calls refused");
     expect(viewer).not.toContain("Replace URL");
   });
 

@@ -24,15 +24,18 @@ async function audit(member: GuardMember, message: string) {
 }
 const enabledSource = async () => (await readSources()).find((s) => s.kind === "alertmanager" && s.enabled) ?? null;
 
-// Set up, or replace: a new token; the old one stops working at once.
-export async function setupSourceAction(): Promise<ActionResult<{ url: string; prefix: string }>> {
+// Set up, or replace: a new token; the old one stops working at once. `since` (1.8.7) is the server's clock just before
+// the source was made: the wizard's step 3 asks whether Alertmanager posted after it, and the route stamps last seen
+// with the same clock (the browser's could be minutes off).
+export async function setupSourceAction(): Promise<ActionResult<{ url: string; prefix: string; since: string }>> {
   return runGuarded("owner", async (member) => {
     const q = await quota(member);
     if (q) return q;
+    const since = new Date().toISOString();
     const s = await createSource("alertmanager");
     await audit(member, `Alertmanager source set up (${s.prefix}…)`);
     refresh();
-    return { ok: true, data: { url: ingestUrl(serverEnv().SITE_URL, s.token), prefix: s.prefix } };
+    return { ok: true, data: { url: ingestUrl(serverEnv().SITE_URL, s.token), prefix: s.prefix, since } };
   }, deps);
 }
 
@@ -57,14 +60,19 @@ export async function sendTestAlertAction(): Promise<ActionResult> {
     const src = await enabledSource();
     if (!src) return { ok: false, error: "Set up Alertmanager first." };
     const now = new Date();
-    await applyExternalAlerts(src, [{
+    const r = await applyExternalAlerts(src, [{
       subject: TEST_SUBJECT, status: "firing", severity: "info", title: "WatchbellTest",
       message: "A test alert from Alerts › Sources. It resolves by itself in about 5 minutes.",
       labels: { alertname: "WatchbellTest", source: "watchbell" }, startedAt: now,
     }], now);
-    await deliverPending(now, Date.now() + 8_000).catch((e: unknown) => console.warn("test alert notices failed:", e instanceof Error ? e.name : "error"));
+    // 1.8.7: with the rule off nothing opened, so "sent" would be wrong; notices go out only when one was queued.
+    if (r.ruleOff) return { ok: false, error: "The rule ExternalAlert is off (Alerts › Rules), so the test opened nothing. Turn it on, then send it again." };
+    // Final review 1.8.7: nothing opened or touched means a maintenance window for all apps held it back.
+    if (!r.opened && !r.touched) return { ok: false, error: "A maintenance window for all apps is on, so the test opened nothing. Try again after it ends." };
+    if (r.notices) await deliverPending(now, Date.now() + 8_000).catch((e: unknown) => console.warn("test alert notices failed:", e instanceof Error ? e.name : "error"));
     await audit(member, "Alertmanager test alert sent");
     refresh();
+    if (!r.opened) return { ok: true, message: "The test alert is already open in Firing, so no new notice went out. It resolves in about 5 minutes." };
     return { ok: true, message: "Test alert sent. It shows in Firing and resolves in about 5 minutes." };
   }, deps);
 }

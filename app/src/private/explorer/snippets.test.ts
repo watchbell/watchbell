@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { OPS, opById } from "@/private/openapi/operations";
+import { canTry, OPS, opById } from "@/private/openapi/operations";
 import { snippetsFor } from "./snippets";
 
 const origin = "https://watch.example.com";
@@ -53,6 +53,19 @@ describe("snippetsFor", () => {
       expect(x).not.toContain("a".repeat(32));
       expect(x).not.toContain("Authorization");
     }
+  });
+
+  it("reads an Alertmanager source token from ALERTMANAGER_TOKEN, and the explorer only documents it (1.8.7)", () => {
+    const s = by("alertmanager", { path: { token: "am_1111111111111111111111" } });
+    expect(s.curl).toContain('"https://watch.example.com/api/alertmanager/${ALERTMANAGER_TOKEN}"');
+    for (const x of Object.values(s)) {
+      expect(x).not.toContain("HEARTBEAT_TOKEN");
+      expect(x).not.toContain("am_1111111111111111111111");
+    }
+    // Try it would open a real alert in this console.
+    expect(canTry(op("alertmanager"))).toBe(false);
+    expect(op("alertmanager").docsOnly).toBe(false); // the spec still documents it as callable, security: []
+    expect(op("alertmanager").description).not.toMatch(/Retry-After/);
   });
 
   it("sends the body and a JSON content type, and reads text for a text endpoint", () => {

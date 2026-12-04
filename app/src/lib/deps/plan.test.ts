@@ -118,12 +118,26 @@ describe("the app's alert", () => {
       { package: "vite", installedVersion: "5.0.0", fixedVersion: "5.0.1", severity: "critical" as const, summary: "", dev: true },
       { package: "tiny", installedVersion: "1.0.0", fixedVersion: "1.0.1", severity: "low" as const, summary: "", dev: false },
     ];
-    expect(alertMessage(vulns)).toBe("3 vulnerable packages (1 critical, 3 high): next 15.0.0 → 15.2.3, lodash 4.17.20 → 4.17.21, next 15.0.0 → 15.1.0, ws 8.0.0 (no fix yet).");
+    expect(alertMessage(vulns)).toBe("3 vulnerable packages (1 critical, 3 high): next 15.0.0 → 15.2.3, lodash 4.17.20 → 4.17.21, ws 8.0.0 (no fix yet).");
     expect(countBySeverity(vulns)).toEqual({ critical: 2, high: 3, moderate: 0, low: 1, unknown: 0 });
     const many = Array.from({ length: 40 }, (_, i) => ({ package: `package-number-${i}`, installedVersion: "1.0.0", fixedVersion: "1.0.1", severity: "high" as const, summary: "", dev: false }));
     const m = alertMessage(many);
     expect(m.length).toBeLessThanOrEqual(300);
     expect(m).toContain("+36 more");
+  });
+});
+
+describe("alertMessage names each package once (1.8.7)", () => {
+  it("merges a package's advisories into one entry with the highest fix (a real app, 2 Dec)", () => {
+    const v = (pkg: string, from: string, to: string | null, severity: "critical" | "high") => ({ package: pkg, installedVersion: from, fixedVersion: to, severity, summary: "", dev: false });
+    expect(alertMessage([
+      v("websocket-driver", "0.7.5", "0.8.0", "critical"), v("minimatch", "11.0.4", "11.0.7", "high"), v("websocket-driver", "0.7.5", "0.8.1", "high"),
+    ])).toBe("2 vulnerable packages (1 critical, 2 high): websocket-driver 0.7.5 → 0.8.1, minimatch 11.0.4 → 11.0.7.");
+  });
+  it("keeps a fix when another advisory of the package has none, and keeps two installed versions apart", () => {
+    const v = (from: string, to: string | null) => ({ package: "ws", installedVersion: from, fixedVersion: to, severity: "high" as const, summary: "", dev: false });
+    expect(alertMessage([v("8.0.0", null), v("8.0.0", "8.17.1")])).toBe("1 vulnerable package (2 high): ws 8.0.0 → 8.17.1.");
+    expect(alertMessage([v("7.4.0", "7.5.10"), v("8.0.0", "8.17.1")])).toBe("1 vulnerable package (2 high): ws 7.4.0 → 7.5.10, ws 8.0.0 → 8.17.1.");
   });
 });
 

@@ -75,8 +75,8 @@ At most 256 KB and 100 alerts a call, and 120 alerts a minute per source.
 | `400` | Not an Alertmanager webhook body of version 4, or more than 100 alerts |
 | `404` | Unknown or revoked URL |
 | `413` | Body over 256 KB |
-| `429` | Over 120 alerts a minute; Alertmanager retries after `Retry-After` |
-| `503` | Watchbell couldn't save it; Alertmanager retries |
+| `429` | Over 120 alerts a minute. Alertmanager doesn't retry a 429: it sends the group again at its next `group_interval` (5 minutes by default) |
+| `503` | Watchbell couldn't save it; Alertmanager retries with backoff |
 
 Watchbell keeps only a hash of the URL's secret part and its first 7 characters, and never logs a body.
 
@@ -86,7 +86,8 @@ Watchbell keeps only a hash of the URL's secret part and its first 7 characters,
 - **Revoke** stops the URL: Alertmanager's calls get 404. Alerts it already opened stay open until they resolve, or
   for 24 hours without word.
 - **Send a test alert** opens an `info` alert called WatchbellTest through the same path as a real one, so you can see
-  where it is sent. It resolves by itself after about 5 minutes.
+  where it is sent. It resolves by itself after about 5 minutes. With the rule ExternalAlert off it opens nothing, and
+  the button says so.
 
-The card also shows the last alert, this month's count (received and refused) and the last five received. It says
+The card also shows the last alert, this month's counts (alerts received, calls refused) and the last five received. It says
 **quiet** when nothing arrived for 7 days, which is fine if nothing fired.

@@ -2,6 +2,25 @@
 
 All notable changes to Watchbell are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.8.7
+
+The small fixes left from the review of 1.8.6, and two older ones.
+
+### Fixed
+
+- **Alerts › Sources:** the set-up wizard (and its shown-once URL) survives a switch to another tab; step 3 compares
+  with the server's clock instead of the browser's; **Send a test alert** says the rule ExternalAlert is off instead of
+  "sent"; this month's counts read "alerts received · calls refused" (a refused call counts once, whatever it held).
+- **Alertmanager webhook:** notices go out only when a call queued one (a repeat of a firing alert queues none), and a
+  call whose alerts couldn't be saved gives its share of the per-minute limit back, so the retry isn't refused for it.
+  The docs now say what Alertmanager really does: it retries a 503 with backoff, and doesn't retry a 429 (it sends the
+  group again at its next `group_interval`).
+- **API explorer:** the Alertmanager webhook has no Try it (a call would open a real alert here), and its snippets read
+  the token from `$ALERTMANAGER_TOKEN` instead of `$HEARTBEAT_TOKEN`.
+- **Vulnerable package alert:** a package with several advisories is named once, with the highest fix (it read
+  `websocket-driver 0.7.5 → 0.8.0` and `→ 0.8.1` side by side).
+- **Client PDF report:** the "…" after a cut last line stays inside the margin.
+
 ## 1.8.6
 
 Prometheus Alertmanager's alerts in Watchbell, and AI provider shortcuts.

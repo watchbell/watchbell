@@ -40,12 +40,13 @@ export async function hitLimit(l: Limit, subject: string, weight = 1): Promise<L
   return { ...d, windowStart: windowStart(now, l.windowSeconds), count };
 }
 
-// Gives back one hit in the window it was counted in (never below 0): for limits that count only failures but must
-// count every attempt up front, so parallel attempts can't all slip in before the first failure is recorded.
-export async function refundLimit(l: Limit, subject: string, hitWindowStart: Date): Promise<void> {
+// Gives back one hit (or `weight`, 1.8.7: an Alertmanager call whose alerts couldn't be saved) in the window it was
+// counted in, never below 0: for limits that count only failures but must count every attempt up front, so parallel
+// attempts can't all slip in before the first failure is recorded.
+export async function refundLimit(l: Limit, subject: string, hitWindowStart: Date, weight = 1): Promise<void> {
   await db()
     .update(rateLimits)
-    .set({ count: sql`${rateLimits.count} - 1` })
+    .set({ count: sql`greatest(${rateLimits.count} - ${weight}, 0)` })
     .where(and(eq(rateLimits.key, subjectKey(l, subject)), eq(rateLimits.windowStart, hitWindowStart), gt(rateLimits.count, 0)));
 }
 

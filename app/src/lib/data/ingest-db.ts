@@ -61,8 +61,11 @@ export async function countIngest(src: IngestSource, accepted: number, refused: 
 // One call's alerts, in one transaction. The last state of a fingerprint in the call wins (a firing then a resolved
 // of the same alert = resolved). A resolved for an alert Watchbell never opened changes nothing; the rule turned off
 // opens nothing. The alert's own severity, title and labels replace the plan's defaults.
-export async function applyExternalAlerts(_src: IngestSource, input: ExternalAlertInput[], now: Date): Promise<{ opened: number; touched: number; resolved: number }> {
-  const none = { opened: 0, touched: 0, resolved: 0 };
+// 1.8.7: `notices` is how many notices the call queued (the caller sends only then), `ruleOff` says the rule is off
+// (Send a test alert says so instead of "sent").
+export type ApplyResult = { opened: number; touched: number; resolved: number; notices: number; ruleOff: boolean };
+export async function applyExternalAlerts(_src: IngestSource, input: ExternalAlertInput[], now: Date): Promise<ApplyResult> {
+  const none: ApplyResult = { opened: 0, touched: 0, resolved: 0, notices: 0, ruleOff: false };
   const last = new Map<string, ExternalAlertInput>();
   for (const a of input) { last.delete(a.subject); last.set(a.subject, a); }
   if (!last.size) return none;
@@ -72,7 +75,7 @@ export async function applyExternalAlerts(_src: IngestSource, input: ExternalAle
     listRawWindows(),
   ]);
   const rule = rules.find((r) => r.key === "ExternalAlert");
-  if (!rule?.enabled) return none;
+  if (!rule?.enabled) return { ...none, ruleOff: true };
   const obs: Observation[] = [...last.values()].map((a) => ({
     rule: "ExternalAlert", subject: a.subject, status: a.status === "firing" ? "firing" : "ok", resourceId: null, accountId: null,
     title: a.title, message: a.message, provider: null, sampleAt: null,
@@ -104,7 +107,8 @@ export async function applyExternalAlerts(_src: IngestSource, input: ExternalAle
       await tx.update(alerts).set({ resolvedAt: now, pending: r.pending, pendingSince: r.pending ? now : null }).where(and(eq(alerts.id, r.id), isNull(alerts.resolvedAt)));
     }
   });
-  return { opened: plan.open.length, touched: plan.touch.length, resolved: plan.resolve.length };
+  const notices = plan.open.filter((a) => a.pending).length + plan.touch.filter((t) => t.pending).length + plan.resolve.filter((r) => r.pending).length;
+  return { opened: plan.open.length, touched: plan.touch.length, resolved: plan.resolve.length, notices, ruleOff: false };
 }
 
 // The minute step (lib/collector/core-minute-steps.ts): an external alert with no word for 24 h resolves as stale; the

@@ -96,7 +96,8 @@ export default async function AlertsPage({ searchParams }: { searchParams?: Prom
           <Card flush><RulesTable rules={rules} owner={owner} templates={templates} now={now} /></Card>
         </TabsContent>
 
-        <TabsContent value="sources">
+        {/* 1.8.7: kept mounted while hidden, so the set-up wizard (and its shown-once URL) survives a tab switch. */}
+        <TabsContent value="sources" keepMounted>
           <SourcesCard v={sourcesView} />
         </TabsContent>
 

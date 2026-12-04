@@ -76,8 +76,8 @@ Maksimal 256 KB dan 100 alert per kiriman, dan 120 alert per menit per sumber.
 | `400` | Bukan body webhook Alertmanager versi 4, atau lebih dari 100 alert |
 | `404` | URL tidak dikenal atau sudah dicabut |
 | `413` | Body lebih dari 256 KB |
-| `429` | Lebih dari 120 alert per menit; Alertmanager mengulang setelah `Retry-After` |
-| `503` | Watchbell gagal menyimpan; Alertmanager mengulang |
+| `429` | Lebih dari 120 alert per menit. Alertmanager tidak mengulang 429: grup itu dikirim lagi pada `group_interval` berikutnya (default 5 menit) |
+| `503` | Watchbell gagal menyimpan; Alertmanager mengulang dengan jeda yang makin panjang |
 
 Watchbell hanya menyimpan hash dari bagian rahasia URL dan 7 karakter pertamanya, dan tidak pernah mencatat body ke log.
 
@@ -88,7 +88,8 @@ Watchbell hanya menyimpan hash dari bagian rahasia URL dan 7 karakter pertamanya
 - **Revoke** mematikan URL: kiriman Alertmanager dijawab 404. Alert yang sudah terbuka tetap terbuka sampai selesai,
   atau sampai 24 jam tanpa kabar.
 - **Send a test alert** membuka alert `info` bernama WatchbellTest lewat jalur yang sama dengan alert sungguhan, jadi
-  Anda bisa melihat ke mana alert dikirim. Alert ini selesai sendiri setelah sekitar 5 menit.
+  Anda bisa melihat ke mana alert dikirim. Alert ini selesai sendiri setelah sekitar 5 menit. Kalau rule ExternalAlert
+  mati, tidak ada yang terbuka, dan tombolnya memberi tahu.
 
-Kartunya juga menampilkan alert terakhir, jumlah bulan ini (diterima dan ditolak), dan lima alert terakhir yang
-masuk. Statusnya **quiet** kalau 7 hari tidak ada yang masuk; itu wajar kalau memang tidak ada yang firing.
+Kartunya juga menampilkan alert terakhir, jumlah bulan ini (alert yang diterima, kiriman yang ditolak), dan lima alert
+terakhir yang masuk. Statusnya **quiet** kalau 7 hari tidak ada yang masuk; itu wajar kalau memang tidak ada yang firing.

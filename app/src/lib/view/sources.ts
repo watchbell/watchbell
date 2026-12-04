@@ -48,3 +48,11 @@ export function filterBySource<T extends { ruleKey: string }>(rows: T[], source:
   if (source === "all") return rows;
   return rows.filter((r) => (r.ruleKey === "ExternalAlert") === (source === "alertmanager"));
 }
+
+// Final review 1.8.7: the Sources tab stays mounted while another tab shows (Base UI marks the panel `hidden`). The
+// wizard holds the page's refresh and polls only while its panel shows; outside a tab panel it always shows.
+type PanelLike = { hasAttribute(name: string): boolean };
+export function panelShown(el: { closest(selector: string): PanelLike | null } | null): boolean {
+  const panel = el?.closest('[data-slot="tabs-content"]') ?? null;
+  return !panel?.hasAttribute("hidden");
+}

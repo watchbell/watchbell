@@ -29,7 +29,8 @@ const EARLIEST = Date.UTC(2000, 0, 1);
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 // Final review I1: the log scrubber is slow on long text, so clip first (with room for a secret cut at the edge to be
 // clipped away again) and scrub only that.
-const clean = (text: string, max: number) => clip(scrubLog(text.slice(0, max * 2)), max);
+// Final review 1.8.7: NUL goes too; Postgres refuses it in text and jsonb, so a label holding one failed every call.
+const clean = (text: string, max: number) => clip(scrubLog(text.slice(0, max * 2).replace(/\u0000/g, "")), max);
 const record = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
 function labelsOf(raw: unknown): Record<string, string> {

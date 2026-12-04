@@ -32,7 +32,7 @@ beforeEach(() => {
   h.createSource.mockResolvedValue({ token: T, prefix: "am_8f2k", id: "s1" });
   h.readSources.mockResolvedValue([SRC]);
   h.revokeSources.mockResolvedValue(1);
-  h.applyExternalAlerts.mockResolvedValue({ opened: 1, touched: 0, resolved: 0 });
+  h.applyExternalAlerts.mockResolvedValue({ opened: 1, touched: 0, resolved: 0, notices: 1, ruleOff: false });
   h.recentExternal.mockResolvedValue([{ title: "HighErrorRate · pos-api", status: "firing", at: new Date() }]);
   h.deliverPending.mockResolvedValue({ sent: 1, dropped: 0 });
 });
@@ -85,6 +85,29 @@ describe("Alerts › Sources actions", () => {
     expect(h.deliverPending).toHaveBeenCalled();
     h.readSources.mockResolvedValue([]);
     expect(await sendTestAlertAction()).toEqual({ ok: false, error: "Set up Alertmanager first." });
+  });
+
+  it("says the rule is off instead of \"sent\", and sends no notice when none was queued (1.8.7)", async () => {
+    h.applyExternalAlerts.mockResolvedValue({ opened: 0, touched: 0, resolved: 0, notices: 0, ruleOff: true });
+    expect(await sendTestAlertAction()).toEqual({ ok: false, error: "The rule ExternalAlert is off (Alerts › Rules), so the test opened nothing. Turn it on, then send it again." });
+    h.applyExternalAlerts.mockResolvedValue({ opened: 0, touched: 1, resolved: 0, notices: 0, ruleOff: false });
+    expect(await sendTestAlertAction()).toMatchObject({ ok: true });
+    expect(h.deliverPending).not.toHaveBeenCalled();
+  });
+
+  it("says a maintenance window for all apps held the test back, and that an open test alert sends no new notice (final review 1.8.7)", async () => {
+    h.applyExternalAlerts.mockResolvedValue({ opened: 0, touched: 0, resolved: 0, notices: 0, ruleOff: false });
+    expect(await sendTestAlertAction()).toEqual({ ok: false, error: "A maintenance window for all apps is on, so the test opened nothing. Try again after it ends." });
+    h.applyExternalAlerts.mockResolvedValue({ opened: 0, touched: 1, resolved: 0, notices: 0, ruleOff: false });
+    expect(await sendTestAlertAction()).toEqual({ ok: true, message: "The test alert is already open in Firing, so no new notice went out. It resolves in about 5 minutes." });
+  });
+
+  it("hands the wizard the server's clock for \"since\", not the browser's (1.8.7)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-02T06:00:00.000Z"));
+    const r = await setupSourceAction();
+    vi.useRealTimers();
+    expect(r).toMatchObject({ ok: true, data: { since: "2026-12-02T06:00:00.000Z" } });
   });
 
   it("tells the wizard whether Alertmanager posted after a moment; only the route sets last seen", async () => {

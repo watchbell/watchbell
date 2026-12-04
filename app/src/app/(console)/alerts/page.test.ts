@@ -71,6 +71,11 @@ describe("AlertsPage with Alertmanager", () => {
     expect(await render({ tab: "sources" })).toContain("{sources:active}");
   });
 
+  it("keeps the Sources tab mounted while another tab shows, so a set-up wizard survives a tab switch (1.8.7)", async () => {
+    h.sources = [src];
+    expect(await render()).toContain("{sources:active}");
+  });
+
   it("filters Firing by source, offered once a source exists or an Alertmanager alert is still open", async () => {
     h.ws = { id: A, list };
     h.external = false;

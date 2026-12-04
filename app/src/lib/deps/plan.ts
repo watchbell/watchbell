@@ -172,11 +172,16 @@ const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 export function alertMessage(vulns: (Ringable & { package: string; installedVersion: string; fixedVersion: string | null })[]): string {
   const ringing = vulns.filter(rings);
   const sorted = [...ringing].sort((a, b) => rank(a.severity) - rank(b.severity) || (a.package < b.package ? -1 : 1));
-  const names: string[] = [];
+  // 1.8.7: one entry per installed copy of a package, with the highest fix any of its advisories names (two advisories
+  // of websocket-driver 0.7.5 read "→ 0.8.0" and "→ 0.8.1" side by side), in the order of its worst advisory.
+  const best = new Map<string, { label: string; fix: string | null }>();
   for (const v of sorted) {
-    const t = `${v.package} ${v.installedVersion}${v.fixedVersion ? ` → ${v.fixedVersion}` : " (no fix yet)"}`;
-    if (!names.includes(t)) names.push(t);
+    const key = `${v.package} ${v.installedVersion}`;
+    const had = best.get(key);
+    if (!had) best.set(key, { label: key, fix: v.fixedVersion });
+    else if (v.fixedVersion && (!had.fix || compareVersions(v.fixedVersion, had.fix) > 0)) had.fix = v.fixedVersion;
   }
+  const names = [...best.values()].map((e) => `${e.label}${e.fix ? ` → ${e.fix}` : " (no fix yet)"}`);
   const pkgs = new Set(ringing.map((v) => v.package)).size;
   const c = countBySeverity(ringing);
   const counts = (["critical", "high", "moderate", "low", "unknown"] as const).filter((s) => c[s] > 0).map((s) => `${c[s]} ${s}`).join(", ");

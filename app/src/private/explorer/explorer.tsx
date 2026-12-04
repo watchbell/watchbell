@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { Banner, Button, Card, EmptyState, Field, fieldClass } from "@/components/kit";
 import { StateIcon } from "@/components/status";
 import { cn } from "@/lib/utils";
-import { type ApiOp, bearerEnvOf, needsKey, opById, type ParamSpec } from "@/private/openapi/operations";
+import { type ApiOp, bearerEnvOf, canTry, needsKey, opById, type ParamSpec } from "@/private/openapi/operations";
 import {
   deleteExample, EXAMPLES_KEY, exampleFrom, exampleInput, forOp, parseExamples, renameExample, type SavedExample, saveExample,
 } from "./examples";
@@ -188,7 +188,7 @@ function ExplorerFor({ op, origin, models }: { op: ApiOp; origin: string; models
   }
 
   const exampleResponse = op.response && (
-    <details open={op.docsOnly} className="group">
+    <details open={!canTry(op)} className="group">
       <summary className="cursor-pointer text-[13px] text-ink-soft">
         Example response · <span className="font-mono">{op.response.status} {op.response.contentType}</span>
       </summary>
@@ -207,7 +207,7 @@ function ExplorerFor({ op, origin, models }: { op: ApiOp; origin: string; models
         meta={<span className="rounded-[4px] border border-line bg-surface-2 px-1.5 font-mono text-xs text-ink-soft">{op.scopeLabel}</span>}
       >
         <p className="font-medium">{op.summary}</p>
-        {op.docsOnly ? (
+        {!canTry(op) ? (
           <div className="mt-3"><Banner tone="info" title="Docs only">{op.description}</Banner></div>
         ) : (
           <>
@@ -318,7 +318,7 @@ function ExplorerFor({ op, origin, models }: { op: ApiOp; origin: string; models
         )}
       </Card>
 
-      {!op.docsOnly && (
+      {canTry(op) && (
         <Card title="Response">
           <div aria-live="polite">
             {error && <p role="alert" className="mb-3 text-[13px] text-err">{error}</p>}
@@ -357,7 +357,7 @@ function ExplorerFor({ op, origin, models }: { op: ApiOp; origin: string; models
       )}
 
       <div className="grid grid-cols-1 gap-4 min-[1100px]:grid-cols-2">
-        {!op.docsOnly && (
+        {canTry(op) && (
           <Card title="Saved examples" meta={<span>this browser</span>}>
             <ul className="m-0 list-none p-0">
               {(op.examples ?? []).map((e) => (
@@ -394,11 +394,11 @@ function ExplorerFor({ op, origin, models }: { op: ApiOp; origin: string; models
             {!(op.examples?.length) && !mine.length && <p className="m-0 text-[13px] text-ink-soft">No saved examples yet. Fill in a request and use Save as example.</p>}
           </Card>
         )}
-        <Card title="Snippets" meta={<span>{secretNote(op)}</span>} className={op.docsOnly ? "min-[1100px]:col-span-2" : undefined}>
+        <Card title="Snippets" meta={<span>{secretNote(op)}</span>} className={!canTry(op) ? "min-[1100px]:col-span-2" : undefined}>
           <SnippetTabs snippets={snippets} />
         </Card>
       </div>
-      {op.docsOnly && <Card title="Example response">{exampleResponse}</Card>}
+      {!canTry(op) && <Card title="Example response">{exampleResponse}</Card>}
     </div>
   );
 }
@@ -407,5 +407,5 @@ function ExplorerFor({ op, origin, models }: { op: ApiOp; origin: string; models
 function secretNote(op: ApiOp): string {
   const env = bearerEnvOf(op);
   if (env) return `the secret comes from $${env}`;
-  return op.access === "token" ? "the token comes from $HEARTBEAT_TOKEN" : "no key needed";
+  return op.access === "token" ? `the token comes from $${op.tokenEnv ?? "HEARTBEAT_TOKEN"}` : "no key needed";
 }

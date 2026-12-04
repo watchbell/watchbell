@@ -114,8 +114,9 @@ describe("OPS", () => {
       expect(Object.keys(o.examples?.flatMap((e) => Object.keys(e.headers ?? {})) ?? {})).not.toContain("authorization");
     }
   });
-  it("offers Try it for everything except the three scheduler endpoints (pings take a pasted token)", () => {
-    expect(OPS.filter((o) => !canTry(o)).map((o) => o.id).sort()).toEqual(["collect", "daily", "watchdog"]);
+  it("offers Try it for everything except the scheduler endpoints and Alertmanager (pings take a pasted token)", () => {
+    // 1.8.7: Alertmanager's webhook too: a call would open a real alert in this console.
+    expect(OPS.filter((o) => !canTry(o)).map((o) => o.id).sort()).toEqual(["alertmanager", "collect", "daily", "watchdog"]);
     expect(canTry(opById("ping")!)).toBe(true);
     expect(needsKey(opById("ping")!)).toBe(false);
     expect(needsKey(opById("openapi")!)).toBe(true);

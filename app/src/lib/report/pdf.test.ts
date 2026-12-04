@@ -1,9 +1,12 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import fontkit from "@pdf-lib/fontkit";
 import { PDFDocument } from "pdf-lib";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_BRAND } from "@/lib/branding";
 import type { DayCount } from "@/lib/view/uptime";
 import { buildReportModel, type ReportInput } from "./model";
-import { renderReportPdf } from "./pdf";
+import { renderReportPdf, wrapLines } from "./pdf";
 
 const OCT = Array.from({ length: 31 }, (_, i) => `2026-10-${String(i + 1).padStart(2, "0")}`);
 const days = (fail: Record<string, number> = {}) => new Map<string, DayCount>(OCT.map((day) => [day, { day, checks: 1440, failures: fail[day] ?? 0, maint: 0 }]));
@@ -185,8 +188,8 @@ describe("renderReportPdf edge cases (1.8.4)", () => {
 });
 
 // Final review 1.8.4 minors, fixed in 1.8.5: a client name of 120 wide letters filled both subtitle lines (the time zone
-// fell off); page 2's "note from <brand>" heading ran off the page for a 60-character wide brand. (M2, the "…" after a cut
-// last line overhanging the margin by ~5 pt, stays deferred.)
+// fell off); page 2's "note from <brand>" heading ran off the page for a 60-character wide brand. M2 (the "…" after a cut
+// last line overhanging the margin by ~5 pt) is fixed in 1.8.7, below.
 describe("renderReportPdf edge cases (1.8.5)", () => {
   it("keeps the time zone on page 1 under a client name of 120 wide letters", async () => {
     const trace: string[] = [];
@@ -202,5 +205,29 @@ describe("renderReportPdf edge cases (1.8.5)", () => {
     await renderReportPdf(buildReportModel(input()), opts({ brand: { ...brand, name: "W".repeat(60) } }), trace);
     const heading = trace.find((s) => s.startsWith("Catatan dari "));
     expect(heading?.endsWith("…")).toBe(true);
+  });
+});
+
+describe("wrapLines (1.8.7: the cut last line's \"…\" stays inside the width)", () => {
+  const font = async () => {
+    const doc = await PDFDocument.create();
+    doc.registerFontkit(fontkit);
+    return doc.embedFont(await readFile(path.join(process.cwd(), "src/lib/report/fonts/Geist-Regular.ttf")), { subset: true });
+  };
+  it("keeps every line, the one ending in … too, within the width when a split word fills the last line", async () => {
+    const f = await font();
+    const width = 200;
+    const lines = wrapLines(f, `${"W".repeat(400)} tail`, 9.5, width, 2);
+    expect(lines).toHaveLength(2);
+    expect(lines[1].endsWith("…")).toBe(true);
+    for (const l of lines) expect(f.widthOfTextAtSize(l, 9.5)).toBeLessThanOrEqual(width);
+  });
+  it("leaves a text that fits alone, and cuts words on a full line with …", async () => {
+    const f = await font();
+    expect(wrapLines(f, "short note", 9.5, 200, 2)).toEqual(["short note"]);
+    const lines = wrapLines(f, "word ".repeat(200).trim(), 9.5, 120, 3);
+    expect(lines).toHaveLength(3);
+    expect(lines[2].endsWith("…")).toBe(true);
+    for (const l of lines) expect(f.widthOfTextAtSize(l, 9.5)).toBeLessThanOrEqual(120);
   });
 });

@@ -33,6 +33,11 @@ export type ApiOp = {
   docsOnly: boolean;
   // The environment variable a snippet reads a bearer secret from, when the endpoint takes one that is not a console key.
   bearerEnv?: string;
+  // The environment variable a snippet reads a secret path token from (default HEARTBEAT_TOKEN; 1.8.7).
+  tokenEnv?: string;
+  // 1.8.7: the explorer shows it like a docs-only endpoint (no Try it) although the spec documents it as callable:
+  // Alertmanager's webhook would open a real alert in this console.
+  noTryIt?: true;
   params: ParamSpec[];
   body?: string; bodyDescription?: string;
   response?: { status: number; contentType: string; example: string; description: string };
@@ -245,8 +250,8 @@ export const OPS: ApiOp[] = [
   {
     id: "alertmanager", operationId: "postAlertmanager", tag: "Alerts", method: "post", path: "/api/alertmanager/{token}", access: "token", scope: null, scopeLabel: "source token",
     summary: "Alertmanager webhook (version 4)",
-    description: "Prometheus Alertmanager posts its alerts here; set the URL up in Alerts › Sources, where it is shown once. Firing opens an alert of the rule ExternalAlert, resolved closes it; Alertmanager's fingerprint keeps one alert per fingerprint. At most 256 KB and 100 alerts a call, 120 alerts a minute per source. Answers 400 for a body that isn't webhook version 4, 404 for an unknown or revoked token, 413 for a body over 256 KB, 429 with Retry-After when over the limit, 503 to retry.",
-    docsOnly: false,
+    description: "Prometheus Alertmanager posts its alerts here; set the URL up in Alerts › Sources, where it is shown once. Firing opens an alert of the rule ExternalAlert, resolved closes it; Alertmanager's fingerprint keeps one alert per fingerprint. At most 256 KB and 100 alerts a call, 120 alerts a minute per source. Answers 400 for a body that isn't webhook version 4, 404 for an unknown or revoked token, 413 for a body over 256 KB, 429 when over the limit (Alertmanager doesn't retry it; it sends the group again at its next group_interval), 503 when it couldn't be saved (Alertmanager retries with backoff). Not sent from the API explorer: it would open a real alert here; use Alerts › Sources › Send a test alert.",
+    docsOnly: false, noTryIt: true, tokenEnv: "ALERTMANAGER_TOKEN",
     params: [{ name: "token", in: "path", type: "string", required: true, secret: true, example: "am_8f2kQwErTyUiPaSdFgHjKz", description: "The source token (am_ and 22 base-58 characters)." }],
     body: pretty({
       version: "4", status: "firing", receiver: "watchbell", groupKey: "{}:{alertname=\"HighErrorRate\"}",
@@ -316,7 +321,7 @@ export const TAG_DESCRIPTION: Record<OpTag, string> = {
 export const opById = (id: string | undefined): ApiOp | undefined => (id ? OPS.find((o) => o.id === id) : undefined);
 export const needsKey = (op: ApiOp): boolean => op.access === "key" || op.access === "keyOrOwner";
 // Try it is offered for every endpoint a person may call with what the page can hold (a key or a pasted token).
-export const canTry = (op: ApiOp): boolean => !op.docsOnly;
+export const canTry = (op: ApiOp): boolean => !op.docsOnly && !op.noTryIt;
 
 // The environment variable a snippet reads the bearer secret from (null: the endpoint takes no bearer).
 export const bearerEnvOf = (op: ApiOp): string | null => op.bearerEnv ?? (needsKey(op) ? "WATCHBELL_API_KEY" : null);

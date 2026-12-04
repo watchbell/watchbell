@@ -37,7 +37,7 @@ export function SourcesCard({ v }: { v: SourcesView }) {
                 <dl className="text-[13.5px]">
                   <Fact k="Webhook URL"><span className="font-mono">{v.url}</span></Fact>
                   <Fact k="Last alert">{v.lastAlert ? eventTime(v.lastAlert, v.now) : "None yet"}</Fact>
-                  <Fact k="This month">{v.received} alerts · {v.refused} refused</Fact>
+                  <Fact k="This month">{v.received} alerts received · {v.refused} calls refused</Fact>
                   <Fact k="Limit">120 alerts a minute · 256 KB a call</Fact>
                 </dl>
               )}

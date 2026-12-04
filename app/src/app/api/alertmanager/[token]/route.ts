@@ -7,7 +7,7 @@ import { readCapped } from "@/lib/ingest/body";
 import { ingestThrottle } from "@/lib/ingest/throttle";
 import { INGEST_TOKEN } from "@/lib/ingest/token";
 import { requestIp } from "@/lib/memory-limit";
-import { hitLimit } from "@/lib/rate-limit-db";
+import { hitLimit, refundLimit } from "@/lib/rate-limit-db";
 
 // Watchbell 1.8.6 (docs/superpowers/specs/2026-11-25-watchbell-1-8-6-alertmanager-design.md): Prometheus Alertmanager's
 // webhook (version 4). The token in the path is the credential: the proxy lets the path through without session work,
@@ -53,16 +53,26 @@ export async function POST(req: Request, ctx: { params: Promise<{ token: string 
       return answer(400, { error: parsed.error });
     }
     const n = parsed.alerts.length;
+    let notices = 0;
     if (n) {
-      const lim = await hitLimit({ name: "alertmanager", max: AM_PER_MINUTE, windowSeconds: 60 }, src.id, n);
+      const limit = { name: "alertmanager", max: AM_PER_MINUTE, windowSeconds: 60 };
+      const lim = await hitLimit(limit, src.id, n);
       if (!lim.allowed) {
-        await countIngest(src, 0, n, now);
+        // 1.8.7: refused counts calls, like a 400 (received counts alerts).
+        await countIngest(src, 0, 1, now);
         return tooMany(lim.retryAfter);
       }
-      await applyExternalAlerts(src, parsed.alerts, now);
+      // 1.8.7: alerts that couldn't be saved give their share of the limit back, so the retry (Alertmanager retries a
+      // 503) isn't refused for them.
+      const r = await applyExternalAlerts(src, parsed.alerts, now).catch(async (e: unknown) => {
+        await refundLimit(limit, src.id, lim.windowStart, n).catch(() => undefined);
+        throw e;
+      });
+      notices = r.notices;
     }
     await countIngest(src, n, 0, now);
-    if (n) after(() => deliverPending(now, Date.now() + 8_000).then(() => undefined, (e: unknown) => console.warn("alertmanager notices failed:", e instanceof Error ? e.name : "error")));
+    // 1.8.7: notices go out only when this call queued one (a repeat of a firing alert queues none).
+    if (notices) after(() => deliverPending(now, Date.now() + 8_000).then(() => undefined, (e: unknown) => console.warn("alertmanager notices failed:", e instanceof Error ? e.name : "error")));
     return answer(200, { accepted: n });
   } catch (e) {
     console.warn("alertmanager ingest failed:", e instanceof Error ? e.name : "error");

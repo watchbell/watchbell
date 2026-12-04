@@ -78,14 +78,14 @@ describe("applyExternalAlerts", () => {
   beforeAll(async () => { const s = await createSource("alertmanager"); src = await findSourceByHash(tokenHash(s.token)); });
 
   it("opens one alert per fingerprint with its labels, severity and start, and queues an open notice", async () => {
-    expect(await applyExternalAlerts(src!, [fire("f1")], now)).toEqual({ opened: 1, touched: 0, resolved: 0 });
+    expect(await applyExternalAlerts(src!, [fire("f1")], now)).toMatchObject({ opened: 1, touched: 0, resolved: 0 });
     const [a] = await rows("f1");
     expect(a).toMatchObject({ severity: "critical", title: "HighErrorRate · pos-api", message: "5xx above 5%", labels: { alertname: "HighErrorRate", job: "pos-api" }, startedAt: ago(8), pending: "open", resolvedAt: null });
   });
 
   it("the same firing again touches the open alert instead of opening a second one", async () => {
     await applyExternalAlerts(src!, [fire("f2")], now);
-    expect(await applyExternalAlerts(src!, [fire("f2", { severity: "warning", message: "still 5xx" })], new Date(now.getTime() + 60_000))).toEqual({ opened: 0, touched: 1, resolved: 0 });
+    expect(await applyExternalAlerts(src!, [fire("f2", { severity: "warning", message: "still 5xx" })], new Date(now.getTime() + 60_000))).toMatchObject({ opened: 0, touched: 1, resolved: 0 });
     const list = await rows("f2");
     expect(list).toHaveLength(1);
     expect(list[0]).toMatchObject({ message: "still 5xx", severity: "warning", lastSeenAt: new Date(now.getTime() + 60_000) });
@@ -94,21 +94,21 @@ describe("applyExternalAlerts", () => {
   it("resolved closes it, with a resolve notice only when the open was sent", async () => {
     await applyExternalAlerts(src!, [fire("f3"), fire("f4")], now);
     await D().update(alerts).set({ notifiedOpen: true, pending: null }).where(eq(alerts.subject, "am:f3"));
-    expect(await applyExternalAlerts(src!, [res("f3"), res("f4")], now)).toEqual({ opened: 0, touched: 0, resolved: 2 });
+    expect(await applyExternalAlerts(src!, [res("f3"), res("f4")], now)).toMatchObject({ opened: 0, touched: 0, resolved: 2 });
     expect((await rows("f3"))[0]).toMatchObject({ resolvedAt: now, pending: "resolve" });
     expect((await rows("f4"))[0]).toMatchObject({ resolvedAt: now, pending: null });
   });
 
   it("a resolved for an alert Watchbell never opened changes nothing", async () => {
-    expect(await applyExternalAlerts(src!, [res("never")], now)).toEqual({ opened: 0, touched: 0, resolved: 0 });
+    expect(await applyExternalAlerts(src!, [res("never")], now)).toMatchObject({ opened: 0, touched: 0, resolved: 0 });
     expect(await rows("never")).toEqual([]);
   });
 
   it("the same fingerprint twice in one call: the last state wins", async () => {
-    expect(await applyExternalAlerts(src!, [fire("f5"), res("f5")], now)).toEqual({ opened: 0, touched: 0, resolved: 0 });
+    expect(await applyExternalAlerts(src!, [fire("f5"), res("f5")], now)).toMatchObject({ opened: 0, touched: 0, resolved: 0 });
     expect(await rows("f5")).toEqual([]);
     await applyExternalAlerts(src!, [fire("f6")], now);
-    expect(await applyExternalAlerts(src!, [fire("f6"), res("f6")], now)).toEqual({ opened: 0, touched: 0, resolved: 1 });
+    expect(await applyExternalAlerts(src!, [fire("f6"), res("f6")], now)).toMatchObject({ opened: 0, touched: 0, resolved: 1 });
     expect(await rows("f6")).toHaveLength(1);
   });
 
@@ -117,11 +117,19 @@ describe("applyExternalAlerts", () => {
     expect((await rows("f7"))[0].severity).toBe("warning");
   });
 
-  it("opens nothing while the rule is off", async () => {
+  it("opens nothing while the rule is off, and says so (1.8.7)", async () => {
     await D().update(alertRules).set({ enabled: false }).where(eq(alertRules.key, "ExternalAlert"));
-    expect(await applyExternalAlerts(src!, [fire("f8")], now)).toEqual({ opened: 0, touched: 0, resolved: 0 });
+    expect(await applyExternalAlerts(src!, [fire("f8")], now)).toEqual({ opened: 0, touched: 0, resolved: 0, notices: 0, ruleOff: true });
     expect(await rows("f8")).toEqual([]);
     await D().update(alertRules).set({ enabled: true }).where(eq(alertRules.key, "ExternalAlert"));
+  });
+
+  it("counts the notices it queued, so the caller sends only when there is one (1.8.7)", async () => {
+    expect(await applyExternalAlerts(src!, [fire("n1")], now)).toEqual({ opened: 1, touched: 0, resolved: 0, notices: 1, ruleOff: false });
+    expect(await applyExternalAlerts(src!, [fire("n1")], new Date(now.getTime() + 60_000))).toMatchObject({ touched: 1, notices: 0 });
+    await D().update(alerts).set({ notifiedOpen: true, pending: null }).where(eq(alerts.subject, "am:n1"));
+    expect(await applyExternalAlerts(src!, [res("n1")], now)).toMatchObject({ resolved: 1, notices: 1 });
+    expect(await applyExternalAlerts(src!, [res("never-n")], now)).toEqual({ opened: 0, touched: 0, resolved: 0, notices: 0, ruleOff: false });
   });
 
   it("lists the latest external alerts, newest first", async () => {

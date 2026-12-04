@@ -1,7 +1,7 @@
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { OPS, opById } from "@/private/openapi/operations";
+import { canTry, OPS, opById } from "@/private/openapi/operations";
 import { EndpointList } from "./endpoint-list";
 import { Explorer } from "./explorer";
 import type { ExplorerModels } from "./live-model";
@@ -118,8 +118,8 @@ describe("EndpointList", () => {
     expect(out).toContain(">POST<");
     expect(out).toContain(">GET<");
   });
-  it("puts a lock only on the docs-only endpoints", () => {
-    expect(out.match(/aria-label="Docs only"/g)).toHaveLength(OPS.filter((o) => o.docsOnly).length);
+  it("puts a lock only on the endpoints without Try it (1.8.7: Alertmanager too)", () => {
+    expect(out.match(/aria-label="Docs only"/g)).toHaveLength(OPS.filter((o) => !canTry(o)).length);
   });
   it("shows /api/v1 paths without the prefix and the others whole", () => {
     expect(out).toContain(">/status<");

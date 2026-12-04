@@ -2,11 +2,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const SRC = { id: "s1", kind: "alertmanager", name: "Alertmanager", tokenHash: "h", tokenPrefix: "am_8f2k", enabled: true, createdAt: new Date(), lastSeenAt: null, monthKey: null, receivedMonth: 0, refusedMonth: 0 };
 const h = vi.hoisted(() => ({
-  after: vi.fn(), find: vi.fn(), apply: vi.fn(), count: vi.fn(), hit: vi.fn(), deliver: vi.fn(),
+  after: vi.fn(), find: vi.fn(), apply: vi.fn(), count: vi.fn(), hit: vi.fn(), refund: vi.fn(), deliver: vi.fn(),
 }));
 vi.mock("next/server", () => ({ after: h.after }));
 vi.mock("@/lib/data/ingest-db", () => ({ findSourceByHash: h.find, applyExternalAlerts: h.apply, countIngest: h.count }));
-vi.mock("@/lib/rate-limit-db", () => ({ hitLimit: h.hit }));
+vi.mock("@/lib/rate-limit-db", () => ({ hitLimit: h.hit, refundLimit: h.refund }));
 vi.mock("@/lib/data/notify-db", () => ({ deliverPending: h.deliver }));
 
 import { tokenHash } from "@/lib/heartbeat-token";
@@ -24,7 +24,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   ingestThrottle.reset();
   h.find.mockResolvedValue(SRC);
-  h.apply.mockResolvedValue({ opened: 2, touched: 0, resolved: 0 });
+  h.apply.mockResolvedValue({ opened: 2, touched: 0, resolved: 0, notices: 2, ruleOff: false });
   h.hit.mockResolvedValue({ allowed: true, retryAfter: 0, count: 2, windowStart: new Date() });
   h.deliver.mockResolvedValue({ sent: 0, dropped: 0 });
 });
@@ -79,7 +79,8 @@ describe("POST /api/alertmanager/{token}", () => {
     expect(r.status).toBe(429);
     expect(r.headers.get("retry-after")).toBe("41");
     expect(h.apply).not.toHaveBeenCalled();
-    expect(h.count).toHaveBeenCalledWith(SRC, 0, 2, expect.any(Date));
+    // 1.8.7: refused counts calls, like a 400, not the alerts in them (received counts alerts).
+    expect(h.count).toHaveBeenCalledWith(SRC, 0, 1, expect.any(Date));
   });
 
   it("answers 503 when the database fails, and logs only the error's name", async () => {
@@ -89,6 +90,22 @@ describe("POST /api/alertmanager/{token}", () => {
     expect(r.status).toBe(503);
     expect(JSON.stringify(warn.mock.calls)).not.toContain(T);
     warn.mockRestore();
+  });
+
+  it("gives the limit back when the alerts couldn't be saved, so Alertmanager's retry isn't refused for them (1.8.7)", async () => {
+    const start = new Date("2026-12-02T06:00:00Z");
+    h.hit.mockResolvedValue({ allowed: true, retryAfter: 0, count: 2, windowStart: start });
+    h.apply.mockRejectedValue(new Error("db down"));
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect((await call(T)).status).toBe(503);
+    expect(h.refund).toHaveBeenCalledWith({ name: "alertmanager", max: AM_PER_MINUTE, windowSeconds: 60 }, "s1", start, 2);
+    expect(h.count).not.toHaveBeenCalled();
+  });
+
+  it("sends notices only when the call queued one (1.8.7)", async () => {
+    h.apply.mockResolvedValue({ opened: 0, touched: 2, resolved: 0, notices: 0, ruleOff: false });
+    expect((await call(T)).status).toBe(200);
+    expect(h.after).not.toHaveBeenCalled();
   });
 
   it("refuses an IP that floods it before any database read", async () => {
