@@ -14,6 +14,7 @@ vi.mock("./actions-lockfile-db", () => ({ readActionsRepo: h.actions, dispatchLo
 vi.mock("./provider-action-db", () => ({ finish: vi.fn(), targetQuota: vi.fn() }));
 vi.mock("@/lib/extensions", () => ({ extensions: { nav: [], palette: [] } }));
 
+import { DEPS_COPY } from "@/lib/copy/edition";
 import { NEED_WRITE_TOKEN } from "./deps-pr";
 import { PENDING_KEY, requestTransitiveFix } from "./deps-transitive";
 
@@ -91,7 +92,7 @@ describe("requestTransitiveFix (1.8.8)", () => {
     expect(await requestTransitiveFix(APP, REPO, { fetch: github().fetch })).toEqual({ ok: false, error: "Only package-lock.json can be fixed this way for now." });
     h.actions.mockResolvedValue(null);
     h.current = fakeDb([[writeAcc]]);
-    expect(await requestTransitiveFix(APP, REPO, { fetch: github().fetch })).toEqual({ ok: false, error: "Fixing transitive packages needs GitHub Actions: set the actions repository in Settings › Lockfile via GitHub Actions." });
+    expect(await requestTransitiveFix(APP, REPO, { fetch: github().fetch })).toEqual({ ok: false, error: `Fixing transitive packages needs GitHub Actions: set the actions repository in ${DEPS_COPY.lockfileSettings}.` });
     h.current = fakeDb([[]]);
     expect(await requestTransitiveFix(APP, REPO, { fetch: github().fetch })).toEqual({ ok: false, error: NEED_WRITE_TOKEN });
   });

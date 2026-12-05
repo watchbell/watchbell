@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("@/db/client", () => ({ db: () => { throw new Error("no database in tests"); } }));
 vi.mock("@/lib/extensions", () => ({ extensions: { nav: [], palette: [] } }));
 
+import { DEPS_COPY } from "@/lib/copy/edition";
 import { LATE_KEY, OUTCOME_KEY, PENDING_KEY, type Pending, type SettleDeps, settleTransitive, transitiveViewOf } from "./deps-transitive";
 
 const APP = "22222222-2222-4222-8222-222222222222";
@@ -43,7 +44,7 @@ describe("settleTransitive (1.8.8)", () => {
     expect(await settleTransitive(now, deadline(), d)).toEqual({ opened: 1, deleted: 0, expired: 0 });
     expect(d.createPull).toHaveBeenCalledWith("t", "acme/acme-notes", BRANCH, "main", "Watchbell: update 1 vulnerable packages (transitive)", expect.stringContaining("minimatch 11.0.4 → 11.0.10"), expect.anything());
     expect(d.record).toHaveBeenCalledWith(expect.objectContaining({ repoId: REPO, appId: APP, number: 9, branch: BRANCH, baseBranch: "main", headSha: "b".repeat(40), packages: ["minimatch"], auto: false, stage: "checks" }));
-    expect(d.put).toHaveBeenCalledWith(OUTCOME_KEY, APP, expect.objectContaining({ text: "Pull request #9 opened: 1 package fixed.", pr: 9 }));
+    expect(d.put).toHaveBeenCalledWith(OUTCOME_KEY, APP, expect.objectContaining({ kind: "opened", text: "Pull request #9 opened: 1 package fixed.", pr: 9 }));
     expect(d.drop).toHaveBeenCalledWith(PENDING_KEY, KEY);
     expect(d.deleteBranch).not.toHaveBeenCalled();
   });
@@ -54,7 +55,7 @@ describe("settleTransitive (1.8.8)", () => {
     expect(d.createPull).not.toHaveBeenCalled();
     expect(d.deleteBranch).toHaveBeenCalledTimes(1);
     expect(d.deleteBranch).toHaveBeenCalledWith("t", "acme/acme-notes", BRANCH, expect.anything());
-    expect(d.put).toHaveBeenCalledWith(OUTCOME_KEY, APP, expect.objectContaining({ text: "Nothing to change: the fixes are outside the parents' ranges. Watchbell deleted its branch." }));
+    expect(d.put).toHaveBeenCalledWith(OUTCOME_KEY, APP, expect.objectContaining({ kind: "nothing", text: "Nothing to change: the fixes are outside the parents' ranges. Watchbell deleted its branch." }));
     expect(d.drop).toHaveBeenCalledWith(PENDING_KEY, KEY);
   });
 
@@ -64,7 +65,7 @@ describe("settleTransitive (1.8.8)", () => {
     expect(waiting.drop).not.toHaveBeenCalled();
     const late = deps({ pendingMap: { [KEY]: entry({ at: ago(11) }) }, branchHead: vi.fn().mockResolvedValue(ok(null)) });
     expect(await settleTransitive(now, deadline(), late)).toEqual({ opened: 0, deleted: 0, expired: 1 });
-    expect(late.put).toHaveBeenCalledWith(OUTCOME_KEY, APP, expect.objectContaining({ text: "GitHub Actions didn't push a change (nothing to update, or the run failed: see the actions repository's runs)." }));
+    expect(late.put).toHaveBeenCalledWith(OUTCOME_KEY, APP, expect.objectContaining({ kind: "no-push", text: "GitHub Actions didn't push a change (nothing to update, or the run failed: see the actions repository's runs)." }));
     expect(late.put).toHaveBeenCalledWith(LATE_KEY, KEY, expect.objectContaining({ appId: APP }));
     expect(late.drop).toHaveBeenCalledWith(PENDING_KEY, KEY);
     expect(late.deleteBranch).not.toHaveBeenCalled();
@@ -77,7 +78,7 @@ describe("settleTransitive (1.8.8)", () => {
     const lone = deps({ lateMap: { [KEY]: entry({ at: ago(30) }) } });
     expect(await settleTransitive(now, deadline(), lone)).toEqual({ opened: 0, deleted: 1, expired: 0 });
     expect(lone.deleteBranch).toHaveBeenCalledTimes(1);
-    expect(lone.put).toHaveBeenCalledWith(OUTCOME_KEY, APP, expect.objectContaining({ text: "GitHub Actions pushed after the wait; Watchbell deleted the branch." }));
+    expect(lone.put).toHaveBeenCalledWith(OUTCOME_KEY, APP, expect.objectContaining({ kind: "no-push", text: "GitHub Actions pushed after the wait; Watchbell deleted the branch." }));
     expect(lone.drop).toHaveBeenCalledWith(LATE_KEY, KEY);
     const gone = deps({ lateMap: {} });
     await settleTransitive(now, deadline(), gone);
@@ -100,17 +101,17 @@ describe("settleTransitive (1.8.8)", () => {
 
 describe("transitiveViewOf (1.8.8: the card's line)", () => {
   const v = (o: Record<string, unknown> = {}) => ({ package: "minimatch", installedVersion: "11.0.4", fixedVersion: "11.0.7", vulnId: "GHSA-cf2h", severity: "high" as const, dev: false, direct: false, ...o });
-  const base = { appId: APP, vulns: [v(), v({ package: "glob" }), v({ package: "next", direct: true })], lockfilePath: "package-lock.json", writeConnected: true, actionsRepo: "acme/actions", pending: {}, outcomes: {}, now };
+  const base = { appId: APP, vulns: [v(), v({ package: "glob" }), v({ package: "next", direct: true })], lockfilePath: "package-lock.json", writeConnected: true, actionsRepo: "acme/actions", pending: {}, outcomes: {}, pr: null, repoFullName: "acme/acme-notes", now };
   it("counts the fixable names and says what blocks the button, first blocker first", () => {
-    expect(transitiveViewOf(base)).toEqual({ fixable: 2, blocker: null, waiting: false, outcome: null });
+    expect(transitiveViewOf(base)).toEqual({ fixable: 2, blocker: null, waiting: false, outcome: null, progress: null, running: false, openPr: null });
     expect(transitiveViewOf({ ...base, writeConnected: false, actionsRepo: null }).blocker).toMatch(/^A GitHub PR-write token is needed/);
-    expect(transitiveViewOf({ ...base, actionsRepo: null }).blocker).toBe("Fixing transitive packages needs GitHub Actions: set the actions repository in Settings › Lockfile via GitHub Actions.");
+    expect(transitiveViewOf({ ...base, actionsRepo: null }).blocker).toBe(`Fixing transitive packages needs GitHub Actions: set the actions repository in ${DEPS_COPY.lockfileSettings}.`);
     expect(transitiveViewOf({ ...base, lockfilePath: "pnpm-lock.yaml" }).blocker).toBe("Only package-lock.json can be fixed this way for now.");
   });
   it("is waiting while a request for this app is pending, and shows its outcome for a day", () => {
     expect(transitiveViewOf({ ...base, pending: { [KEY]: entry() } }).waiting).toBe(true);
     expect(transitiveViewOf({ ...base, pending: { [KEY]: entry({ appId: "other" }) } }).waiting).toBe(false);
-    const recent = { at: ago(30), text: "Pull request #9 opened: 1 package fixed.", pr: 9 };
+    const recent = { at: ago(30), kind: "opened" as const, text: "Pull request #9 opened: 1 package fixed.", pr: 9 };
     expect(transitiveViewOf({ ...base, outcomes: { [APP]: recent } }).outcome).toEqual({ at: new Date(recent.at), text: recent.text, pr: 9 });
     expect(transitiveViewOf({ ...base, outcomes: { [APP]: { ...recent, at: ago(25 * 60) } } }).outcome).toBeNull();
   });
@@ -139,11 +140,11 @@ describe("settleTransitive, final review fixes (1.8.8)", () => {
     const stuck = deps({ pendingMap: { [KEY]: entry({ at: ago(25 * 60) }) }, lockfileAt: vi.fn().mockResolvedValue({ ok: false, kind: "transient", error: "x" }) });
     expect(await settleTransitive(now, deadline(), stuck)).toEqual({ opened: 0, deleted: 1, expired: 1 });
     expect(stuck.deleteBranch).toHaveBeenCalledTimes(1);
-    expect(stuck.put).toHaveBeenCalledWith(OUTCOME_KEY, APP, expect.objectContaining({ text: "The request didn't finish within a day; Watchbell deleted its branch. Ask again." }));
+    expect(stuck.put).toHaveBeenCalledWith(OUTCOME_KEY, APP, expect.objectContaining({ kind: "expired", text: "The request didn't finish within a day; Watchbell deleted its branch. Ask again." }));
     expect(stuck.drop).toHaveBeenCalledWith(PENDING_KEY, KEY);
     const noBranch = deps({ pendingMap: { [KEY]: entry({ at: ago(25 * 60) }) }, branchHead: vi.fn().mockResolvedValue({ ok: false, kind: "transient", error: "x" }) });
     expect(await settleTransitive(now, deadline(), noBranch)).toEqual({ opened: 0, deleted: 0, expired: 1 });
-    expect(noBranch.put).toHaveBeenCalledWith(OUTCOME_KEY, APP, expect.objectContaining({ text: "The request didn't finish within a day. Ask again." }));
+    expect(noBranch.put).toHaveBeenCalledWith(OUTCOME_KEY, APP, expect.objectContaining({ kind: "expired", text: "The request didn't finish within a day. Ask again." }));
     expect(noBranch.drop).toHaveBeenCalledWith(PENDING_KEY, KEY);
   });
 
@@ -153,3 +154,53 @@ describe("settleTransitive, final review fixes (1.8.8)", () => {
     expect(d.deleteBranch).not.toHaveBeenCalled();
   });
 });
+
+describe("settleTransitive outcome kinds (1.8.9)", () => {
+  it("a refused pull request is tagged refused, so the card stops at step 4", async () => {
+    const d = deps({ pendingMap: { [KEY]: entry() }, createPull: vi.fn().mockResolvedValue({ ok: false, kind: "invalid", error: "Validation Failed." }) });
+    await settleTransitive(now, deadline(), d);
+    expect(d.put).toHaveBeenCalledWith(OUTCOME_KEY, APP, expect.objectContaining({ kind: "refused", text: expect.stringContaining("GitHub refused the pull request: Validation Failed.") }));
+  });
+});
+
+describe("transitiveViewOf progress (1.8.9)", () => {
+  const base = { appId: APP, vulns: [], lockfilePath: "package-lock.json", writeConnected: true, actionsRepo: "acme/actions", pending: {}, outcomes: {}, pr: null, repoFullName: "acme/acme-notes", now };
+  const row = (stage: "preview" | "ready-manual") => ({ number: 9, branch: BRANCH, packages: ["minimatch"], stage, stageText: null, openedAt: new Date(ago(20)), previewReadyAt: null, finishedAt: stage === "ready-manual" ? new Date(ago(1)) : null });
+  it("a pending request for this app: the steps run from step 2", () => {
+    const t = transitiveViewOf({ ...base, pending: { [KEY]: entry() } });
+    expect(t.running).toBe(true);
+    expect(t.progress?.state).toBe("running");
+    expect(t.progress?.steps[1].state).toBe("now");
+    expect(transitiveViewOf({ ...base, pending: { [KEY]: entry({ appId: "other" }) } }).progress).toBeNull();
+  });
+  it("an open PR in preview runs step 6; a PR ready to merge no longer counts as running", () => {
+    const t = transitiveViewOf({ ...base, pr: row("preview") });
+    expect(t.running).toBe(true);
+    expect(t.progress?.steps[5].state).toBe("now");
+    const r = transitiveViewOf({ ...base, pr: row("ready-manual") });
+    expect(r.running).toBe(false);
+    expect(r.progress?.state).toBe("ready");
+  });
+  it("an outcome with its kind stops on its step", () => {
+    const t = transitiveViewOf({ ...base, outcomes: { [APP]: { at: ago(5), kind: "no-push" as const, text: "GitHub Actions didn't push a change" } } });
+    expect(t.progress?.steps[1].state).toBe("failed");
+    expect(t.running).toBe(false);
+  });
+});
+
+describe("transitiveViewOf, deferred minors (1.8.9)", () => {
+  const base = { appId: APP, vulns: [], lockfilePath: "package-lock.json", writeConnected: true, actionsRepo: "acme/actions", pending: {}, outcomes: {}, pr: null, repoFullName: "acme/acme-notes", now };
+  const row = (stage: "ready-manual" | "failed" | "merged" | "closed") => ({ number: 9, branch: BRANCH, packages: ["minimatch"], stage, stageText: null, openedAt: new Date(ago(20)), previewReadyAt: null, finishedAt: new Date(ago(1)) });
+  it("M2: a PR still open on GitHub (ready, failed) is named, so the card holds the button back", () => {
+    expect(transitiveViewOf({ ...base, pr: row("ready-manual") }).openPr).toBe(9);
+    expect(transitiveViewOf({ ...base, pr: row("failed") }).openPr).toBe(9);
+    expect(transitiveViewOf({ ...base, pr: row("merged") }).openPr).toBeNull();
+    expect(transitiveViewOf({ ...base, pr: row("closed") }).openPr).toBeNull();
+  });
+  it("M9: a pending entry with an unreadable time doesn't count as waiting or running", () => {
+    const t = transitiveViewOf({ ...base, pending: { [KEY]: entry({ at: "x" }) } });
+    expect(t.waiting).toBe(false);
+    expect(t.running).toBe(false);
+  });
+});
+

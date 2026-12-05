@@ -1,15 +1,17 @@
 import "server-only";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, like, sql } from "drizzle-orm";
 import { db } from "@/db/client";
 import { appRepos, dependencyPrs, dependencyVulns, resources, settings } from "@/db/schema";
 import { ACTIONS_WAIT_MS, fixPayload } from "@/lib/deps/actions-lockfile";
 import { prDir } from "@/lib/deps/auto-policy";
 import { productionMismatch, scannedBranch } from "@/lib/deps/branch";
 import { inDir } from "@/lib/deps/root-dir";
-import { stageLine } from "@/lib/deps/pr-watch";
+import { OPEN_STAGES, type PrStage, stageLine } from "@/lib/deps/pr-watch";
 import {
   copiesOf, isTransitivePr, npmLockVersion, transitiveBranch, transitiveOutcome, transitivePrBody, transitiveTargets, transitiveTitle, type TransitiveVuln,
 } from "@/lib/deps/transitive";
+import { type OutcomeKind, type StepsPr, type TransitiveProgress, transitiveSteps } from "@/lib/deps/transitive-steps";
+import { DEPS_COPY } from "@/lib/copy/edition";
 import { isUuid } from "@/lib/ids";
 import { branchHead, createPull, deleteBranch, dispatchLockfileFix, lockfileAt, openWatchpostPulls, repoInfo } from "@/lib/providers/github-write";
 import type { FetchOpts } from "@/lib/providers/http";
@@ -54,7 +56,7 @@ export async function openTransitiveVulns(repoId: string): Promise<TransitiveVul
   return rows;
 }
 
-export const NO_ACTIONS = "Fixing transitive packages needs GitHub Actions: set the actions repository in Settings › Lockfile via GitHub Actions.";
+export const NO_ACTIONS = `Fixing transitive packages needs GitHub Actions: set the actions repository in ${DEPS_COPY.lockfileSettings}.`;
 export const NPM_ONLY = "Only package-lock.json can be fixed this way for now.";
 const isPackageLock = (path: string | null) => (path ?? "package-lock.json").split("/").pop() === "package-lock.json";
 
@@ -173,7 +175,8 @@ export async function settleTransitive(now: Date, deadline: number, d: SettleDep
   if (!token) return out;
   const o: FetchOpts = { timeoutMs: 8_000 };
   const timeLeft = () => deadline - Date.now() > 5_000;
-  const outcome = (appId: string, text: string, pr?: number) => d.put(OUTCOME_KEY, appId, { at: now.toISOString(), text, ...(pr ? { pr } : {}) });
+  // 1.8.9: the kind says on which step the card's progress stops (transitive-steps.ts).
+  const outcome = (appId: string, kind: OutcomeKind, text: string, pr?: number) => d.put(OUTCOME_KEY, appId, { at: now.toISOString(), kind, text, ...(pr ? { pr } : {}) });
 
   for (const [key, p] of Object.entries(pending)) {
     if (!timeLeft()) break;
@@ -189,7 +192,7 @@ export async function settleTransitive(now: Date, deadline: number, d: SettleDep
           const prs = await d.openPulls(token, k.fullName, o);
           if (prs.ok && !prs.data.some((x) => x.branch === k.branch)) deleted = (await d.deleteBranch(token, k.fullName, k.branch, o)).ok;
         }
-        await outcome(p.appId, deleted ? "The request didn't finish within a day; Watchbell deleted its branch. Ask again." : "The request didn't finish within a day. Ask again.");
+        await outcome(p.appId, "expired", deleted ? "The request didn't finish within a day; Watchbell deleted its branch. Ask again." : "The request didn't finish within a day. Ask again.");
         await d.drop(PENDING_KEY, key);
         out.expired++;
         if (deleted) out.deleted++;
@@ -199,7 +202,7 @@ export async function settleTransitive(now: Date, deadline: number, d: SettleDep
       if (!head.ok) continue;
       if (!head.data) {
         if (now.getTime() - Date.parse(p.at) < ACTIONS_WAIT_MS) continue;
-        await outcome(p.appId, "GitHub Actions didn't push a change (nothing to update, or the run failed: see the actions repository's runs).");
+        await outcome(p.appId, "no-push", "GitHub Actions didn't push a change (nothing to update, or the run failed: see the actions repository's runs).");
         await d.put(LATE_KEY, key, p);
         await d.drop(PENDING_KEY, key);
         out.expired++;
@@ -213,7 +216,7 @@ export async function settleTransitive(now: Date, deadline: number, d: SettleDep
       const dir = p.dir !== undefined ? p.dir : dirOf(p.lockfile);
       if (!result.fixed.length) {
         const del = await d.deleteBranch(token, k.fullName, k.branch, o);
-        await outcome(p.appId, del.ok
+        await outcome(p.appId, "nothing", del.ok
           ? "Nothing to change: the fixes are outside the parents' ranges. Watchbell deleted its branch."
           : `Nothing to change: the fixes are outside the parents' ranges. Delete branch ${k.branch} on GitHub.`);
         await d.drop(PENDING_KEY, key);
@@ -229,7 +232,7 @@ export async function settleTransitive(now: Date, deadline: number, d: SettleDep
       if (!pr.ok && pr.kind === "transient") continue;
       if (!pr.ok) {
         const del = await d.deleteBranch(token, k.fullName, k.branch, o);
-        await outcome(p.appId, `GitHub refused the pull request: ${pr.error}${del.ok ? " Watchbell deleted its branch." : ` Delete branch ${k.branch} on GitHub.`}`);
+        await outcome(p.appId, "refused", `GitHub refused the pull request: ${pr.error}${del.ok ? " Watchbell deleted its branch." : ` Delete branch ${k.branch} on GitHub.`}`);
         await d.drop(PENDING_KEY, key);
         continue;
       }
@@ -237,7 +240,7 @@ export async function settleTransitive(now: Date, deadline: number, d: SettleDep
         repoId: p.repoId, appId: p.appId, proposalId: null, number: pr.data.number, branch: k.branch, baseBranch: p.base, headSha: head.data, title: title.slice(0, 200),
         packages: result.fixed.map((f) => f.package), auto: false, stage: "checks", stageText: stageLine(pr.data.number, "checks"),
       }).catch(() => console.warn("deps/transitive: recording the PR failed"));
-      await outcome(p.appId, `Pull request #${pr.data.number} opened: ${plural(result.fixed.length, "package")} fixed.`, pr.data.number);
+      await outcome(p.appId, "opened", `Pull request #${pr.data.number} opened: ${plural(result.fixed.length, "package")} fixed.`, pr.data.number);
       await d.drop(PENDING_KEY, key);
       out.opened++;
     } catch (e) {
@@ -264,7 +267,7 @@ export async function settleTransitive(now: Date, deadline: number, d: SettleDep
       }
       const del = await d.deleteBranch(token, k.fullName, k.branch, o);
       if (!del.ok) continue;
-      await outcome(p.appId, "GitHub Actions pushed after the wait; Watchbell deleted the branch.");
+      await outcome(p.appId, "no-push", "GitHub Actions pushed after the wait; Watchbell deleted the branch.");
       await d.drop(LATE_KEY, key);
       out.deleted++;
     } catch (e) {
@@ -276,33 +279,75 @@ export async function settleTransitive(now: Date, deadline: number, d: SettleDep
 
 // ---- the card (Apps › app › Dependencies) ----
 
-export type TransitiveView = { fixable: number; blocker: string | null; waiting: boolean; outcome: { at: Date; text: string; pr?: number } | null };
-type Outcome = { at: string; text: string; pr?: number };
+export type TransitiveView = {
+  fixable: number; blocker: string | null; waiting: boolean; outcome: { at: Date; text: string; pr?: number } | null;
+  // 1.8.9: the steps of the newest run (null: nothing to show), and whether one is still moving (hides the button).
+  progress: TransitiveProgress | null; running: boolean;
+  // Deferred minor M2: the fix's PR while it is still open on GitHub after the watcher stopped (ready, failed, timed
+  // out): a new request would be refused, so the card says to merge or close it instead of offering the button.
+  openPr: number | null;
+};
+type Outcome = { at: string; text: string; pr?: number; kind?: OutcomeKind };
 const OUTCOME_SHOWN_MS = 86_400_000;
+// Stopped by the watcher but still open on GitHub until it notices a merge or a close.
+const STILL_OPEN: readonly PrStage[] = ["ready-manual", "failed", "timeout"];
 
 // Pure: what the card shows for one app. The first blocker wins: the token, the actions repository, the lockfile kind.
 export function transitiveViewOf(o: {
   appId: string; vulns: TransitiveVuln[]; lockfilePath: string | null; writeConnected: boolean; actionsRepo: string | null;
-  pending: Record<string, Pending>; outcomes: Record<string, Outcome>; now: Date;
+  pending: Record<string, Pending>; outcomes: Record<string, Outcome>; pr: StepsPr | null; repoFullName: string; now: Date;
 }): TransitiveView {
   const blocker = !o.writeConnected ? NEED_WRITE_TOKEN : !o.actionsRepo ? NO_ACTIONS : !isPackageLock(o.lockfilePath) ? NPM_ONLY : null;
   const last = o.outcomes[o.appId];
   const at = last ? new Date(last.at) : null;
   const shown = last && at && Number.isFinite(at.getTime()) && o.now.getTime() - at.getTime() < OUTCOME_SHOWN_MS;
+  // The newest request of this app (a workspace repo can hold one per folder).
+  // Deferred minor M9: an entry without a readable time is ignored here as in the steps (the settle step clears it).
+  const mine = Object.values(o.pending).filter((p) => p?.appId === o.appId && Number.isFinite(Date.parse(p.at))).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0] ?? null;
+  const progress = transitiveSteps({
+    pending: mine ? { at: mine.at, names: Array.isArray(mine.names) ? mine.names : [] } : null,
+    pr: o.pr,
+    outcome: shown ? { at: at!, text: last.text, ...(last.pr ? { pr: last.pr } : {}), ...(last.kind ? { kind: last.kind } : {}) } : null,
+    actionsRepo: o.actionsRepo, repoFullName: o.repoFullName, now: o.now,
+  });
   return {
     fixable: transitiveTargets(o.vulns).names.length,
     blocker,
-    waiting: Object.values(o.pending).some((p) => p?.appId === o.appId),
+    waiting: !!mine,
     outcome: shown ? { at: at!, text: last.text, ...(last.pr ? { pr: last.pr } : {}) } : null,
+    progress,
+    running: !!mine || (!!o.pr && OPEN_STAGES.includes(o.pr.stage)),
+    openPr: o.pr && STILL_OPEN.includes(o.pr.stage) ? o.pr.number : null,
   };
 }
 
-// Reads for transitiveViewOf: two settings and the actions repository (the page already has the scan and the vulns).
-export async function transitiveView(appId: string, v: { vulns: TransitiveVuln[]; lockfilePath: string | null; writeConnected: boolean }, now = new Date()): Promise<TransitiveView> {
-  const [pending, outcomes, actionsRepo] = await Promise.all([
-    readSetting<Pending>(PENDING_KEY), readSetting<Outcome>(OUTCOME_KEY), readActionsRepo(),
+// 1.8.9: the app's newest transitive fix PR (title "… (transitive)"), for the card's steps. Never fails the page.
+export async function latestTransitivePr(repoId: string, appId: string): Promise<StepsPr | null> {
+  if (!isUuid(repoId) || !isUuid(appId)) return null;
+  const rows = await db().select({
+    number: dependencyPrs.number, branch: dependencyPrs.branch, packages: dependencyPrs.packages, stage: dependencyPrs.stage, stageText: dependencyPrs.stageText,
+    openedAt: dependencyPrs.openedAt, previewReadyAt: dependencyPrs.previewReadyAt, finishedAt: dependencyPrs.finishedAt, title: dependencyPrs.title,
+  }).from(dependencyPrs)
+    .where(and(eq(dependencyPrs.repoId, repoId), eq(dependencyPrs.appId, appId), like(dependencyPrs.title, "%(transitive)")))
+    .orderBy(desc(dependencyPrs.openedAt)).limit(3)
+    .catch((e) => { console.warn("deps/transitive: reading the PR failed:", e instanceof Error ? e.name : "error"); return []; });
+  const row = (rows ?? []).find((r) => isTransitivePr(r.title));
+  if (!row) return null;
+  return {
+    number: row.number, branch: row.branch, packages: Array.isArray(row.packages) ? row.packages : [], stage: row.stage, stageText: row.stageText,
+    openedAt: row.openedAt, previewReadyAt: row.previewReadyAt, finishedAt: row.finishedAt,
+  };
+}
+
+// Reads for transitiveViewOf: two settings, the actions repository and the newest transitive PR (the page already has
+// the scan and the vulns).
+export async function transitiveView(
+  appId: string, v: { vulns: TransitiveVuln[]; lockfilePath: string | null; writeConnected: boolean; repo: { id: string; fullName: string } }, now = new Date(),
+): Promise<TransitiveView> {
+  const [pending, outcomes, actionsRepo, pr] = await Promise.all([
+    readSetting<Pending>(PENDING_KEY), readSetting<Outcome>(OUTCOME_KEY), readActionsRepo(), latestTransitivePr(v.repo.id, appId),
   ]);
-  return transitiveViewOf({ appId, ...v, actionsRepo, pending, outcomes, now });
+  return transitiveViewOf({ appId, vulns: v.vulns, lockfilePath: v.lockfilePath, writeConnected: v.writeConnected, actionsRepo, pending, outcomes, pr, repoFullName: v.repo.fullName, now });
 }
 
 // The app's linked repository (the card's button names only the app).

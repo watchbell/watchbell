@@ -1,4 +1,5 @@
 import "server-only";
+import type { TransitiveProgress } from "@/lib/deps/transitive-steps";
 import { effectiveDeps, STALE_NOTE } from "@/lib/deps/auto-policy";
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, notInArray, sql } from "drizzle-orm";
 import { db } from "@/db/client";
@@ -380,7 +381,7 @@ export type AppDepsView = {
   // Automatic security fixes: Watchbell's update PRs of the last 14 days and their watcher stage, newest first.
   prs?: { number: number; stage: string; stageText: string | null; fullName: string; openedAt: Date }[];
   // 1.8.8: Fix transitive packages in a PR (lib/data/deps-transitive.ts transitiveView; the app page adds it).
-  transitive?: { fixable: number; blocker: string | null; waiting: boolean; outcome: { at: Date; text: string; pr?: number } | null };
+  transitive?: { fixable: number; blocker: string | null; waiting: boolean; outcome: { at: Date; text: string; pr?: number } | null; progress?: TransitiveProgress | null; running?: boolean; openPr?: number | null };
 };
 
 export async function appDepsView(appId: string): Promise<AppDepsView> {

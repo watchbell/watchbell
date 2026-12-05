@@ -9,6 +9,7 @@ export type DepsCopy = {
   cardProposes: string; // apps/[id]/deps-card.tsx
   lockfileIntro: string; // settings/actions-lockfile-card.tsx
   githubWriteDetail: string; // lib/providers/test-connection.ts: the PR-write token's test result
+  lockfileSettings: string; // lib/data/deps-transitive.ts: where the actions repository is set (1.8.9)
 };
 
 export type ActionsCopy = {

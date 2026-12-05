@@ -13,6 +13,7 @@ export const DEPS_COPY: DepsCopy = {
   cardProposes: "Auto-actions propose an update pull request for high and critical ones.",
   lockfileIntro: "Update PRs get their package-lock.json from a GitHub Actions run in your own small repository (free; runs on GitHub, install scripts off). Set it up once:",
   githubWriteDetail: "Contents and Pull requests write are used only when you approve a PR in Auto-actions",
+  lockfileSettings: "Settings › Lockfile",
 };
 
 export const ACTIONS_COPY: ActionsCopy = {

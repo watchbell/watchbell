@@ -6,6 +6,7 @@ vi.mock("./deps-scan-button", () => ({ DepsScanButton: () => null }));
 vi.mock("./transitive-fix-button", () => ({ TransitiveFixButton: () => "[Fix transitive packages in a PR]" }));
 
 import type { AppDepsView } from "@/lib/data/deps-db";
+import { transitiveSteps } from "@/lib/deps/transitive-steps";
 import { DependenciesCard } from "./deps-card";
 
 const now = new Date("2026-10-24T08:00:00Z");
@@ -111,6 +112,74 @@ describe("DependenciesCard: Fix transitive packages in a PR (1.8.8)", () => {
     const done = as(t({ outcome: { at: new Date(now.getTime() - 5 * 60_000), text: "Pull request #9 opened: 2 packages fixed.", pr: 9 } }), true);
     expect(done).toContain("Pull request #9 opened: 2 packages fixed.");
     expect(done).toContain("5 min ago");
+  });
+});
+
+// Watchbell 1.8.9: the run's steps replace the waiting and outcome lines.
+describe("DependenciesCard: transitive fix progress (1.8.9)", () => {
+  const scan = { scannedAt: now, lockfilePath: "package-lock.json", packageCount: 734, error: null, note: null };
+  const vulns = [{ package: "minimatch", installedVersion: "11.0.4", vulnId: "GHSA-cf2h", severity: "high" as const, fixedVersion: "11.0.7", summary: "s", aliases: [], dev: false, direct: false, firstSeenAt: now }];
+  const base = { pr: null, outcome: null, actionsRepo: "acme/acme-actions", repoFullName: "acme/acme-notes", now };
+  const running = transitiveSteps({ ...base, pending: { at: new Date(now.getTime() - 60_000).toISOString(), names: ["minimatch"] } });
+  const stopped = transitiveSteps({ ...base, pending: null, outcome: { at: new Date(now.getTime() - 60_000), kind: "no-push", text: "GitHub Actions didn't push a change." } });
+  const as = (o: Partial<NonNullable<AppDepsView["transitive"]>>, owner = true) => renderToStaticMarkup(h(DependenciesCard, {
+    app: { id: "a1", name: "acme-notes" }, view: { ...view(scan), vulns, transitive: { fixable: 1, blocker: null, waiting: false, outcome: null, ...o } }, canAct: true, owner, now,
+  }));
+
+  it("a running fix shows its steps and no button, and no old waiting line", () => {
+    const html = as({ progress: running, running: true, waiting: true });
+    expect(html).toContain('aria-label="Transitive fix progress"');
+    expect(html).toContain("Step 2 of 8 · GitHub Actions updates the lockfile");
+    expect(html).toContain("https://github.com/acme/acme-actions/actions");
+    expect(html).not.toContain("[Fix transitive packages in a PR]");
+    expect(html).not.toContain("Waiting for GitHub Actions to update the lockfile");
+  });
+
+  it("a stopped fix shows where it stopped, and the button again", () => {
+    const html = as({ progress: stopped, running: false, outcome: { at: now, text: "GitHub Actions didn't push a change." } });
+    expect(html).toContain("Stopped at GitHub Actions updates the lockfile");
+    expect(html).toContain("[Fix transitive packages in a PR]");
+    expect(html.match(/GitHub Actions didn&#x27;t push a change\./g)?.length).toBe(1);
+  });
+
+  it("a finished fix still shows for its day when nothing is left to fix; never to a non-owner", () => {
+    expect(as({ fixable: 0, progress: stopped, running: false })).toContain("Stopped at GitHub Actions updates the lockfile");
+    expect(as({ progress: running, running: true }, false)).not.toContain("Transitive fix progress");
+  });
+});
+
+describe("DependenciesCard: transitive fix, deferred minors (1.8.9)", () => {
+  const scan = { scannedAt: now, lockfilePath: "package-lock.json", packageCount: 734, error: null, note: null };
+  const vulns = [{ package: "minimatch", installedVersion: "11.0.4", vulnId: "GHSA-cf2h", severity: "high" as const, fixedVersion: "11.0.7", summary: "s", aliases: [], dev: false, direct: false, firstSeenAt: now }];
+  const base = { outcome: null, actionsRepo: "acme/acme-actions", repoFullName: "acme/acme-notes", now };
+  const prRow = { number: 9, branch: "watchpost/deps-0a1b2c3d", packages: ["minimatch"], stageText: null, openedAt: now, previewReadyAt: now, finishedAt: now };
+  const running = transitiveSteps({ ...base, pr: null, pending: { at: new Date(now.getTime() - 60_000).toISOString(), names: ["minimatch"] } });
+  const ready = transitiveSteps({ ...base, pending: null, pr: { ...prRow, stage: "ready-manual" } });
+  const closed = transitiveSteps({ ...base, pending: null, pr: { ...prRow, stage: "closed" } });
+  const as = (o: Partial<NonNullable<AppDepsView["transitive"]>>) => renderToStaticMarkup(h(DependenciesCard, {
+    app: { id: "a1", name: "acme-notes" }, view: { ...view(scan), vulns, transitive: { fixable: 1, blocker: null, waiting: false, outcome: null, ...o } }, canAct: true, owner: true, now,
+  }));
+
+  it("M2: no button while the fix's PR is still open; says what to do instead", () => {
+    const html = as({ progress: ready, running: false, openPr: 9 });
+    expect(html).not.toContain("[Fix transitive packages in a PR]");
+    expect(html).toContain("Merge or close PR #9 on GitHub before asking again.");
+  });
+
+  it("M3: the blocker still shows while a request waits (e.g. the PR-write token was removed)", () => {
+    const html = as({ progress: running, running: true, waiting: true, blocker: "A GitHub PR-write token is needed." });
+    expect(html).toContain("A GitHub PR-write token is needed.");
+    expect(html).not.toContain("[Fix transitive packages in a PR]");
+  });
+
+  it("M5, M7, M4: one headline, a real list, a yellow bar for a yellow stop", () => {
+    const html = as({ progress: running, running: true });
+    const text = html.replace(/<[^>]+>/g, "");
+    expect(text).toContain("Transitive fix · Step 2 of 8 · GitHub Actions updates the lockfile");
+    expect(html).not.toContain("Fix in progress");
+    expect(html).toContain('role="list"');
+    expect(as({ progress: ready, running: false, openPr: 9 }).replace(/<[^>]+>/g, "")).toContain("Transitive fix · Ready to merge");
+    expect(as({ progress: closed, running: false })).toMatch(/class="block h-full bg-warn"/);
   });
 });
 

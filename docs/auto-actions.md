@@ -236,7 +236,7 @@ Most vulnerable packages are **transitive**: a dependency of a dependency, not l
 PR can't raise them. On an app's **Dependencies** card, the owner sees **Fix transitive packages in a PR** when such
 packages have a fixed version.
 
-- Watchbell asks your actions repository (Settings › Lockfile via GitHub Actions) to run
+- Watchbell asks your actions repository (Settings › Lockfile) to run
   `npm update <names> --package-lock-only --ignore-scripts` on a new `watchpost/deps-…` branch. Production and dev-only
   packages go together, at most 50 names a request.
 - A few minutes later Watchbell reads the lockfile it pushed and opens **one pull request per app** that changes only
@@ -247,11 +247,17 @@ packages have a fixed version.
   it never merges a transitive fix itself, whatever **Automatic security fixes** says. You merge it on GitHub.
 - When nothing would be fixed, or GitHub Actions pushes after the 10-minute wait, Watchbell deletes the branch it asked
   for and says so on the card.
+- **Following a fix (1.8.9):** after the button, the card shows eight steps: asked GitHub Actions, Actions updates the
+  lockfile, lockfile pushed, pull request opened, checks, Vercel preview, smoke test, ready to merge. A stop turns its
+  step red with the reason (yellow when there was nothing to change), with links to your actions repository's runs and
+  to the PR. The page's own refresh moves it. A finished or stopped fix stays on the card for a day. Watchbell can't
+  see the Actions run itself, so when nothing was pushed within 10 minutes the card says the run failed or had nothing
+  to update: its **Runs** link shows which (a missing `WATCHBELL_PR_TOKEN` secret is the usual cause).
 - Only `package-lock.json` version 2 or 3 for now (npm 7 or newer). pnpm, yarn, bun and lockfile version 1 get a
   reason instead of the button. While a Watchbell PR is open in the app's folder (or anywhere in the repository when
   the app shares the root lockfile), a new request is refused, and an update PR waits while a transitive one is open
   in the repository: two PRs would rewrite the same lockfile.
-- **Once:** the workflow gained a second job in 1.8.8. Copy it again from Settings › Lockfile via GitHub Actions into
+- **Once:** the workflow gained a second job in 1.8.8. Copy it again from Settings › Lockfile into
   your actions repository.
 
 ## Where to see what happened

@@ -248,7 +248,7 @@ Kebanyakan paket yang rentan adalah paket **transitive**: dependency dari depend
 `package.json`, jadi PR update tidak bisa menaikkannya. Di kartu **Dependencies** sebuah app, owner melihat tombol
 **Fix transitive packages in a PR** kalau paket seperti itu punya versi perbaikan.
 
-- Watchbell meminta actions repository Anda (Settings › Lockfile via GitHub Actions) menjalankan
+- Watchbell meminta actions repository Anda (Settings › Lockfile) menjalankan
   `npm update <nama> --package-lock-only --ignore-scripts` di branch baru `watchpost/deps-…`. Paket production dan
   dev-only diproses bersama, maksimal 50 nama per permintaan.
 - Beberapa menit kemudian Watchbell membaca lockfile yang di-push lalu membuka **satu pull request per app** yang hanya
@@ -260,11 +260,18 @@ Kebanyakan paket yang rentan adalah paket **transitive**: dependency dari depend
   me-merge di GitHub.
 - Kalau tidak ada yang akan diperbaiki, atau GitHub Actions baru push setelah 10 menit, Watchbell menghapus branch yang
   dimintanya dan memberi tahu di kartu.
+- **Mengikuti perbaikan (1.8.9):** setelah tombol ditekan, kartu menampilkan delapan langkah: meminta GitHub Actions,
+  Actions memperbarui lockfile, lockfile di-push, pull request dibuka, checks, preview Vercel, smoke test, siap di-merge.
+  Langkah tempat proses berhenti berwarna merah beserta alasannya (kuning kalau memang tidak ada yang berubah), dengan
+  link ke daftar run di actions repository Anda dan ke PR-nya. Refresh halaman yang biasa menggerakkannya. Perbaikan
+  yang selesai atau berhenti tetap tampil di kartu selama sehari. Watchbell tidak bisa melihat run Actions-nya sendiri,
+  jadi kalau dalam 10 menit tidak ada push, kartu menyebut run-nya gagal atau tidak ada yang diperbarui: link **Runs**
+  menunjukkan yang mana (penyebab paling umum: secret `WATCHBELL_PR_TOKEN` belum ada).
 - Untuk sekarang hanya `package-lock.json` versi 2 atau 3 (npm 7 ke atas). pnpm, yarn, bun, dan lockfile versi 1
   mendapat penjelasan, bukan tombol. Selama ada PR Watchbell yang terbuka di folder app itu (atau di mana pun di
   repository kalau app memakai lockfile root bersama), permintaan baru ditolak, dan PR update menunggu selama ada PR
   transitive yang terbuka di repository: dua PR akan menulis ulang lockfile yang sama.
-- **Sekali saja:** workflow-nya mendapat job kedua di 1.8.8. Salin lagi dari Settings › Lockfile via GitHub Actions ke
+- **Sekali saja:** workflow-nya mendapat job kedua di 1.8.8. Salin lagi dari Settings › Lockfile ke
   actions repository Anda.
 
 ## Tempat melihat apa yang terjadi

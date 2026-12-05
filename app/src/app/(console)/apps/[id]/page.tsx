@@ -107,11 +107,12 @@ export default async function AppPage({ params, searchParams }: { params: Promis
     currentWorkspace(), // 1.8: the app's workspace, named next to the title
   ]);
   if (!app) notFound();
-  // 1.8.8: the owner's "Fix transitive packages in a PR" line on the Dependencies card (two settings reads).
+  // 1.8.8: the owner's "Fix transitive packages in a PR" line on the Dependencies card (two settings reads; 1.8.9: and
+  // the newest transitive PR for its steps).
   const deps = depsView?.repo && member.role === "owner"
     ? {
       ...depsView,
-      transitive: await transitiveView(id, { vulns: depsView.vulns, lockfilePath: depsView.scan?.lockfilePath ?? null, writeConnected: depsView.writeConnected }).catch(() => undefined),
+      transitive: await transitiveView(id, { vulns: depsView.vulns, lockfilePath: depsView.scan?.lockfilePath ?? null, writeConnected: depsView.writeConnected, repo: depsView.repo }).catch(() => undefined),
     }
     : depsView;
   const stored = await recsRead;

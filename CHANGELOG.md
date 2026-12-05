@@ -2,6 +2,27 @@
 
 All notable changes to Watchbell are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.8.9
+
+See where a transitive fix is.
+
+### Added
+
+- **Transitive fix progress:** after **Fix transitive packages in a PR**, the Dependencies card shows eight steps, from
+  asking GitHub Actions to ready to merge, with the time of each and links to your actions repository's runs and to the
+  PR. A stop turns its step red with the reason (yellow when there was nothing to change) and stays on the card for a
+  day. No new token permission and no extra GitHub calls: the steps come from what Watchbell already records. See
+  [Auto-actions › Fixing transitive packages](docs/auto-actions.md#fixing-transitive-packages).
+
+### Fixed
+
+- The card and the docs named a Settings tab that doesn't exist ("Settings › Lockfile via GitHub Actions"); they now
+  say **Settings › Lockfile**.
+
+### Upgrading
+
+Nothing to do. No migrations, and the workflow in your actions repository is unchanged.
+
 ## 1.8.8
 
 Fix transitive packages from the console.
