@@ -2,6 +2,35 @@
 
 All notable changes to Watchbell are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.8.10
+
+Small fixes to transitive fixes, and no Vercel script on self-host.
+
+### Fixed
+
+- **Two clicks at once:** asking for a transitive fix now claims its place in one database statement, so two tabs, two
+  apps in the same folder, or two apps that share one lockfile (a workspace's root lockfile) can't send GitHub Actions
+  two requests for the same lockfile. The second one is told a request is already waiting.
+- A transitive fix is refused, with the reason, while DevOps is off (Manage › Sections) or when the app is gone from
+  its provider. With DevOps off the card says why instead of showing the button; a gone app has no button.
+- A failed request to GitHub Actions gives its place back at once, so you can ask again without waiting.
+- When recording the opened pull request fails, the next round finds the PR and records it instead of losing it.
+- A branch GitHub Actions pushed after the 10-minute wait that Watchbell can't delete (for example 403) is reported
+  once on the card, naming the branch to delete, instead of being retried all day. A timeout is still retried.
+- The "GitHub Actions didn't push a change" line now says to copy the workflow again from the Settings tab and check
+  its secret name when every run fails.
+- Self-hosted pages no longer load `/_vercel/insights/script.js` (a 404 outside Vercel); on Vercel it loads as before.
+
+### Security
+
+- Dependencies updated within their ranges: `cross-spawn` 7.1.2 (GHSA-ghv9-86vm-4v8m, command injection on Windows,
+  critical), `hono` and `@hono/node-server`, `minimatch` and the `typescript-eslint` packages. `npm audit`: 0
+  vulnerabilities.
+
+### Upgrading
+
+Nothing to do. No migrations, and the workflow in your actions repository is unchanged.
+
 ## 1.8.9
 
 See where a transitive fix is.

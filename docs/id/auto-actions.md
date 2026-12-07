@@ -267,6 +267,11 @@ Kebanyakan paket yang rentan adalah paket **transitive**: dependency dari depend
   yang selesai atau berhenti tetap tampil di kartu selama sehari. Watchbell tidak bisa melihat run Actions-nya sendiri,
   jadi kalau dalam 10 menit tidak ada push, kartu menyebut run-nya gagal atau tidak ada yang diperbarui: link **Runs**
   menunjukkan yang mana (penyebab paling umum: secret `WATCHBELL_PR_TOKEN` belum ada).
+- **Kalau tombolnya ditolak (1.8.10):** hanya satu permintaan per app, per folder, dan per lockfile repository yang
+  menunggu GitHub Actions dalam satu waktu; klik kedua, dari tab lain atau app lain di folder yang sama atau yang memakai
+  lockfile yang sama, diberi tahu bahwa sudah ada yang menunggu. Selama DevOps mati (Manage › Sections), kartu
+  menjelaskan alasannya, bukan menampilkan tombol; app yang sudah hilang dari provider tidak punya tombol. Kalau GitHub Actions baru push setelah waktu tunggu dan Watchbell tidak bisa
+  menghapus branch itu, kartu menyebut nama branch yang perlu Anda hapus.
 - Untuk sekarang hanya `package-lock.json` versi 2 atau 3 (npm 7 ke atas). pnpm, yarn, bun, dan lockfile versi 1
   mendapat penjelasan, bukan tombol. Selama ada PR Watchbell yang terbuka di folder app itu (atau di mana pun di
   repository kalau app memakai lockfile root bersama), permintaan baru ditolak, dan PR update menunggu selama ada PR

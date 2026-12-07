@@ -85,7 +85,7 @@ export function DependenciesCard({ app, view, canAct, owner, now, devopsOff = fa
                 {owner && !view.writeConnected && <> It needs the <Link href="/connections?provider=github_write">GitHub (PR write)</Link> token.</>}
               </p>
             )}
-            {owner && view.transitive && (view.transitive.fixable > 0 || view.transitive.progress) && <TransitiveFix appId={app.id} t={view.transitive} now={now} />}
+            {owner && view.transitive && (view.transitive.fixable > 0 || view.transitive.progress) && <TransitiveFix appId={app.id} t={view.transitive} now={now} canAct={canAct} devopsOff={devopsOff} />}
           </>
         )}
       </div>
@@ -136,7 +136,7 @@ function SeverityCounts({ vulns }: { vulns: AppDepsView["vulns"] }) {
 
 // Watchbell 1.8.8: the owner's transitive fix: the button, or why it can't run. 1.8.9: the steps of the newest run (a
 // day after it ends) replace the "Waiting…" and outcome lines; the button waits while a run still moves.
-function TransitiveFix({ appId, t, now }: { appId: string; t: NonNullable<AppDepsView["transitive"]>; now: Date }) {
+function TransitiveFix({ appId, t, now, canAct, devopsOff }: { appId: string; t: NonNullable<AppDepsView["transitive"]>; now: Date; canAct: boolean; devopsOff: boolean }) {
   const progress = t.progress ?? null;
   return (
     <div className="mt-3 flex flex-col gap-2 text-[12.5px]">
@@ -147,7 +147,9 @@ function TransitiveFix({ appId, t, now }: { appId: string; t: NonNullable<AppDep
       {/* Deferred minors M2, M3: the blocker shows even while a run waits (a removed token stops it for good); while the
           fix's PR is still open on GitHub a new request would be refused, so the card says so instead of the button. */}
       {t.fixable > 0 && t.blocker && <p className="text-ink-faint">{t.blocker}</p>}
-      {t.fixable > 0 && !t.blocker && !t.running && !t.waiting && (t.openPr
+      {/* 1.8.10 (1.8.8 deferred minor M2): no button for a gone app; with DevOps off nothing would settle the request. */}
+      {t.fixable > 0 && canAct && devopsOff && <p className="text-ink-faint">DevOps is off (Manage › Sections): turn it on to fix transitive packages.</p>}
+      {t.fixable > 0 && canAct && !devopsOff && !t.blocker && !t.running && !t.waiting && (t.openPr
         ? <p className="text-ink-faint">Merge or close PR #{t.openPr} on GitHub before asking again.</p>
         : <div><TransitiveFixButton appId={appId} /></div>)}
     </div>

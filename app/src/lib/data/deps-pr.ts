@@ -91,11 +91,12 @@ export async function prBase(
 // as the root (review T1).
 export type PrTarget = {
   app: string; meta: Record<string, unknown>; fullName: string; owner: string; lockfilePath: string | null; lockfileSha: string | null; dir: string | null;
+  appGone: boolean;
 };
 export async function loadPrTarget(appId: string, repoId: string): Promise<PrTarget | { refuse: string }> {
   const [row] = await db().select({
     app: resources.name, meta: resources.meta, fullName: githubRepos.fullName, owner: githubRepos.owner, goneAt: githubRepos.goneAt, lockfilePath: dependencyScans.lockfilePath,
-    lockfileSha: dependencyScans.lockfileSha,
+    lockfileSha: dependencyScans.lockfileSha, appGoneAt: resources.goneAt,
   })
     .from(appRepos).innerJoin(githubRepos, eq(githubRepos.id, appRepos.repoId)).innerJoin(resources, eq(resources.id, appRepos.appId))
     .leftJoin(dependencyScans, eq(dependencyScans.repoId, appRepos.repoId))
@@ -107,6 +108,8 @@ export async function loadPrTarget(appId: string, repoId: string): Promise<PrTar
   return {
     app: row.app, meta, fullName: row.fullName, owner: row.owner, lockfilePath: row.lockfilePath ?? null, lockfileSha: row.lockfileSha ?? null,
     dir: cleanRootDir(meta.rootDirectory),
+    // 1.8.10: the app left its provider (the transitive fix refuses; bumpPrAs doesn't read it).
+    appGone: !!row.appGoneAt,
   };
 }
 

@@ -12,6 +12,7 @@ import {
 } from "@/lib/deps/transitive";
 import { type OutcomeKind, type StepsPr, type TransitiveProgress, transitiveSteps } from "@/lib/deps/transitive-steps";
 import { DEPS_COPY } from "@/lib/copy/edition";
+import { pausedSections } from "./sections-db";
 import { isUuid } from "@/lib/ids";
 import { branchHead, createPull, deleteBranch, dispatchLockfileFix, lockfileAt, openWatchpostPulls, repoInfo } from "@/lib/providers/github-write";
 import type { FetchOpts } from "@/lib/providers/http";
@@ -37,6 +38,23 @@ export async function putSetting(key: string, field: string, value: unknown, now
     .onConflictDoUpdate({ target: settings.key, set: { value: sql`${settings.value} || ${JSON.stringify(piece)}::jsonb`, updatedAt: now } });
 }
 
+// 1.8.10 (1.8.8 deferred minor M3): the pending slot in one statement. Written only when neither this branch, nor this
+// app, nor another app of the same repository folder or lockfile (a workspace's root lockfile) already waits; true when
+// it was written. Two clicks at once: one
+// wins, the other is refused before anything is sent to GitHub Actions.
+export async function claimPending(key: string, entry: Pending, now = new Date()): Promise<boolean> {
+  const piece = { [key]: entry };
+  const vars = JSON.stringify({ a: entry.appId, r: entry.repoId, d: entry.dir ?? null, l: entry.lockfile });
+  const rows = await db().insert(settings).values({ key: PENDING_KEY, value: piece })
+    .onConflictDoUpdate({
+      target: settings.key,
+      set: { value: sql`${settings.value} || ${JSON.stringify(piece)}::jsonb`, updatedAt: now },
+      setWhere: sql`(${settings.value} -> ${key}) IS NULL AND NOT jsonb_path_exists(${settings.value}, '$.* ? (@.appId == $a || (@.repoId == $r && (@.dir == $d || @.lockfile == $l)))', ${vars}::jsonb)`,
+    })
+    .returning({ key: settings.key });
+  return rows.length > 0;
+}
+
 export async function dropSetting(key: string, field: string, now = new Date()): Promise<void> {
   await db().update(settings).set({ value: sql`${settings.value} - ${field}`, updatedAt: now }).where(eq(settings.key, key));
 }
@@ -57,6 +75,7 @@ export async function openTransitiveVulns(repoId: string): Promise<TransitiveVul
 }
 
 export const NO_ACTIONS = `Fixing transitive packages needs GitHub Actions: set the actions repository in ${DEPS_COPY.lockfileSettings}.`;
+const WAITING = "A request for this app is already waiting for GitHub Actions.";
 export const NPM_ONLY = "Only package-lock.json can be fixed this way for now.";
 const isPackageLock = (path: string | null) => (path ?? "package-lock.json").split("/").pop() === "package-lock.json";
 
@@ -72,13 +91,23 @@ export async function requestTransitiveFix(appId: string, repoId: string, o: Fet
   if (acc === "unreadable") return no("Can't read the stored GitHub PR-write credential. Replace it on Connections.");
   const actions = await readActionsRepo();
   if (!actions) return no(NO_ACTIONS);
+  // 1.8.10 (deferred minor M2): with DevOps off the minute job doesn't settle anything, so the request would only wait.
+  if ((await pausedSections()).has("devops")) return no("DevOps is off (Manage › Sections), so nothing would pick the request up. Turn it on first.");
   const target = await loadPrTarget(appId, repoId);
   if ("refuse" in target) return no(target.refuse);
+  if (target.appGone) return no("This app is gone from its provider.");
   const { dir } = target;
   const lockfile = target.lockfilePath ?? inDir(dir, "package-lock.json") ?? "package-lock.json";
   if (!isPackageLock(lockfile)) return no(NPM_ONLY);
-  const pending = await readSetting<Pending>(PENDING_KEY);
-  if (Object.values(pending).some((p) => p?.appId === appId)) return no("A request for this app is already waiting for GitHub Actions.");
+  // The clear refusals first (one read); claimPending below is what really keeps two requests apart.
+  const waiting = Object.values(await readSetting<Pending>(PENDING_KEY));
+  if (waiting.some((p) => p?.appId === appId)) return no(WAITING);
+  if (waiting.some((p) => p && p.repoId === repoId && (p.dir ?? null) === dir)) {
+    return no(`Another app in the same folder of ${target.fullName} is already waiting for GitHub Actions. Ask again when it finishes.`);
+  }
+  if (waiting.some((p) => p && p.repoId === repoId && p.lockfile === lockfile)) {
+    return no(`Another app of ${target.fullName} that uses ${lockfile} is already waiting for GitHub Actions. Ask again when it finishes.`);
+  }
   const { names, more } = transitiveTargets(await openTransitiveVulns(repoId));
   if (!names.length) return no("Nothing to fix: no transitive package has a fixed version for its open advisories.");
 
@@ -115,13 +144,16 @@ export async function requestTransitiveFix(appId: string, repoId: string, o: Fet
   if (had.data) return no(`Branch ${branch} already exists. Ask again after the next scan.`);
   const payload = fixPayload({ repo: target.fullName, base, sha, branch, lockfilePath: lockfile, names });
   if (!payload) return no("This request can't be sent to GitHub Actions (a name or path Watchbell doesn't accept).");
-  const sent = await dispatchLockfileFix(acc.token, actions, payload, fetchOpts);
-  if (!sent.ok) return no(`GitHub Actions couldn't be reached: ${sent.error}`);
   const entry: Pending = { appId, repoId, base, sha, lockfile, dir, names, at: now.toISOString() };
   const key = `${target.fullName}#${branch}`;
+  if (!(await claimPending(key, entry, now))) return no(WAITING);
+  const sent = await dispatchLockfileFix(acc.token, actions, payload, fetchOpts);
+  if (!sent.ok) {
+    await dropSetting(PENDING_KEY, key, now).catch(() => console.warn("deps/transitive: giving the claim back failed"));
+    return no(`GitHub Actions couldn't be reached: ${sent.error}`);
+  }
   // Final review I5: a late entry of the same branch (asked again on the same base) must not delete this request's push.
   await dropSetting(LATE_KEY, key, now);
-  await putSetting(PENDING_KEY, key, entry, now);
   const rest = more ? ` ${more} more wait for the next request.` : "";
   return { ok: true, message: `Asked GitHub Actions to update the lockfile for ${names.length} packages. The pull request opens in a few minutes.${rest}`, names };
 }
@@ -202,7 +234,8 @@ export async function settleTransitive(now: Date, deadline: number, d: SettleDep
       if (!head.ok) continue;
       if (!head.data) {
         if (now.getTime() - Date.parse(p.at) < ACTIONS_WAIT_MS) continue;
-        await outcome(p.appId, "no-push", "GitHub Actions didn't push a change (nothing to update, or the run failed: see the actions repository's runs).");
+        // 1.8.10 (1.8.8 deferred minor M5): where to look when every run fails (the 4 Dec case: a renamed secret).
+        await outcome(p.appId, "no-push", `GitHub Actions didn't push a change (nothing to update, or the run failed: see the actions repository's runs). If every run fails, copy the workflow again from ${DEPS_COPY.lockfileSettings} and check its secret name.`);
         await d.put(LATE_KEY, key, p);
         await d.drop(PENDING_KEY, key);
         out.expired++;
@@ -236,10 +269,13 @@ export async function settleTransitive(now: Date, deadline: number, d: SettleDep
         await d.drop(PENDING_KEY, key);
         continue;
       }
-      await d.record({
+      // 1.8.10 (deferred minor M6): an unrecorded PR would never be watched. The request stays; next round adopts the
+      // open PR above (no second PR) and records it again (onConflictDoNothing).
+      const recorded = await d.record({
         repoId: p.repoId, appId: p.appId, proposalId: null, number: pr.data.number, branch: k.branch, baseBranch: p.base, headSha: head.data, title: title.slice(0, 200),
         packages: result.fixed.map((f) => f.package), auto: false, stage: "checks", stageText: stageLine(pr.data.number, "checks"),
-      }).catch(() => console.warn("deps/transitive: recording the PR failed"));
+      }).then(() => true, () => { console.warn("deps/transitive: recording the PR failed; trying again next round"); return false; });
+      if (!recorded) continue;
       await outcome(p.appId, "opened", `Pull request #${pr.data.number} opened: ${plural(result.fixed.length, "package")} fixed.`, pr.data.number);
       await d.drop(PENDING_KEY, key);
       out.opened++;
@@ -266,7 +302,13 @@ export async function settleTransitive(now: Date, deadline: number, d: SettleDep
         continue;
       }
       const del = await d.deleteBranch(token, k.fullName, k.branch, o);
-      if (!del.ok) continue;
+      // 1.8.10 (deferred minor M1): a refusal (token scope, gone repository) won't change within the day: say so once.
+      if (!del.ok && del.kind === "transient") continue;
+      if (!del.ok) {
+        await outcome(p.appId, "no-push", `GitHub Actions pushed after the wait, but Watchbell couldn't delete the branch: delete branch ${k.branch} on GitHub.`);
+        await d.drop(LATE_KEY, key);
+        continue;
+      }
       await outcome(p.appId, "no-push", "GitHub Actions pushed after the wait; Watchbell deleted the branch.");
       await d.drop(LATE_KEY, key);
       out.deleted++;

@@ -253,6 +253,11 @@ packages have a fixed version.
   to the PR. The page's own refresh moves it. A finished or stopped fix stays on the card for a day. Watchbell can't
   see the Actions run itself, so when nothing was pushed within 10 minutes the card says the run failed or had nothing
   to update: its **Runs** link shows which (a missing `WATCHBELL_PR_TOKEN` secret is the usual cause).
+- **When the button is refused (1.8.10):** one request per app, per folder and per lockfile of a repository waits for
+  GitHub Actions at a time; a second click, from another tab or another app in the same folder or sharing the same
+  lockfile, is told one is already waiting. While DevOps is off (Manage › Sections) the card says why instead of showing
+  the button; an app that is gone from its provider has no button. If GitHub Actions pushed after the wait and Watchbell can't delete that branch, the card names the branch for
+  you to delete.
 - Only `package-lock.json` version 2 or 3 for now (npm 7 or newer). pnpm, yarn, bun and lockfile version 1 get a
   reason instead of the button. While a Watchbell PR is open in the app's folder (or anywhere in the repository when
   the app shares the root lockfile), a new request is refused, and an update PR waits while a transitive one is open

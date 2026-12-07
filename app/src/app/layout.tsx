@@ -4,6 +4,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import { ThemeKeeper } from "@/components/theme-keeper";
 import { Toaster } from "@/components/ui/sonner";
 import { themeInitScript } from "@/lib/theme";
+import { onVercel } from "@/lib/vercel-env";
 import "./globals.css";
 
 const sans = Geist({ subsets: ["latin"], variable: "--font-geist-sans" });
@@ -24,7 +25,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body className="bg-bg font-sans text-ink antialiased">{children}
         <ThemeKeeper />
         <Toaster />
-        <Analytics />
+        {onVercel() && <Analytics />}
       </body>
     </html>
   );

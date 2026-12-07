@@ -183,3 +183,25 @@ describe("DependenciesCard: transitive fix, deferred minors (1.8.9)", () => {
   });
 });
 
+
+describe("DependenciesCard: transitive fix, 1.8.8 deferred minor M2 (1.8.10)", () => {
+  const scan = { scannedAt: now, lockfilePath: "package-lock.json", packageCount: 734, error: null, note: null };
+  const vulns = [{ package: "minimatch", installedVersion: "11.0.4", vulnId: "GHSA-cf2h", severity: "high" as const, fixedVersion: "11.0.7", summary: "s", aliases: [], dev: false, direct: false, firstSeenAt: now }];
+  const running = transitiveSteps({ outcome: null, actionsRepo: "acme/acme-actions", repoFullName: "acme/acme-notes", now, pr: null, pending: { at: new Date(now.getTime() - 60_000).toISOString(), names: ["minimatch"] } });
+  const as = (o: { canAct?: boolean; devopsOff?: boolean; t?: Partial<NonNullable<AppDepsView["transitive"]>> }) => renderToStaticMarkup(h(DependenciesCard, {
+    app: { id: "a1", name: "acme-notes" }, view: { ...view(scan), vulns, transitive: { fixable: 1, blocker: null, waiting: false, outcome: null, ...o.t } },
+    canAct: o.canAct ?? true, owner: true, now, devopsOff: o.devopsOff ?? false,
+  }));
+
+  it("M2: no fix button for a gone app; a run's steps still show", () => {
+    expect(as({ canAct: false })).not.toContain("[Fix transitive packages in a PR]");
+    const html = as({ canAct: false, t: { progress: running, running: true } });
+    expect(html).toContain('aria-label="Transitive fix progress"');
+  });
+
+  it("M2: DevOps off says why instead of the button", () => {
+    const html = as({ devopsOff: true });
+    expect(html).not.toContain("[Fix transitive packages in a PR]");
+    expect(html).toContain("DevOps is off (Manage › Sections): turn it on to fix transitive packages.");
+  });
+});

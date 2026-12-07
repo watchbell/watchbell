@@ -65,7 +65,7 @@ describe("settleTransitive (1.8.8)", () => {
     expect(waiting.drop).not.toHaveBeenCalled();
     const late = deps({ pendingMap: { [KEY]: entry({ at: ago(11) }) }, branchHead: vi.fn().mockResolvedValue(ok(null)) });
     expect(await settleTransitive(now, deadline(), late)).toEqual({ opened: 0, deleted: 0, expired: 1 });
-    expect(late.put).toHaveBeenCalledWith(OUTCOME_KEY, APP, expect.objectContaining({ kind: "no-push", text: "GitHub Actions didn't push a change (nothing to update, or the run failed: see the actions repository's runs)." }));
+    expect(late.put).toHaveBeenCalledWith(OUTCOME_KEY, APP, expect.objectContaining({ kind: "no-push", text: expect.stringMatching(/^GitHub Actions didn't push a change \(nothing to update, or the run failed: see the actions repository's runs\)\./) }));
     expect(late.put).toHaveBeenCalledWith(LATE_KEY, KEY, expect.objectContaining({ appId: APP }));
     expect(late.drop).toHaveBeenCalledWith(PENDING_KEY, KEY);
     expect(late.deleteBranch).not.toHaveBeenCalled();
@@ -204,3 +204,42 @@ describe("transitiveViewOf, deferred minors (1.8.9)", () => {
   });
 });
 
+
+describe("settleTransitive, 1.8.8 deferred minors (1.8.10)", () => {
+  it("M1: a late branch whose delete is refused (403) writes one failure line and is dropped", async () => {
+    const d = deps({ lateMap: { [KEY]: entry({ at: ago(30) }) }, deleteBranch: vi.fn().mockResolvedValue({ ok: false, kind: "scope", status: 403, error: "no" }) });
+    expect(await settleTransitive(now, deadline(), d)).toEqual({ opened: 0, deleted: 0, expired: 0 });
+    expect(d.put).toHaveBeenCalledWith(OUTCOME_KEY, APP, expect.objectContaining({ kind: "no-push", text: `GitHub Actions pushed after the wait, but Watchbell couldn't delete the branch: delete branch ${BRANCH} on GitHub.` }));
+    expect(d.drop).toHaveBeenCalledWith(LATE_KEY, KEY);
+  });
+
+  it("M1: a late delete that times out stays for the next round", async () => {
+    const d = deps({ lateMap: { [KEY]: entry({ at: ago(30) }) }, deleteBranch: vi.fn().mockResolvedValue({ ok: false, kind: "transient", error: "slow" }) });
+    await settleTransitive(now, deadline(), d);
+    expect(d.put).not.toHaveBeenCalled();
+    expect(d.drop).not.toHaveBeenCalled();
+  });
+
+  it("M5: the didn't-push line says where to re-check the workflow", async () => {
+    const d = deps({ pendingMap: { [KEY]: entry({ at: ago(11) }) }, branchHead: vi.fn().mockResolvedValue(ok(null)) });
+    await settleTransitive(now, deadline(), d);
+    expect(d.put).toHaveBeenCalledWith(OUTCOME_KEY, APP, expect.objectContaining({
+      kind: "no-push",
+      text: `GitHub Actions didn't push a change (nothing to update, or the run failed: see the actions repository's runs). If every run fails, copy the workflow again from ${DEPS_COPY.lockfileSettings} and check its secret name.`,
+    }));
+  });
+
+  it("M6: when recording the PR fails the request stays, and the next round adopts the PR and records it", async () => {
+    const first = deps({ pendingMap: { [KEY]: entry() }, record: vi.fn().mockRejectedValue(new Error("db down")) });
+    expect(await settleTransitive(now, deadline(), first)).toEqual({ opened: 0, deleted: 0, expired: 0 });
+    expect(first.createPull).toHaveBeenCalledTimes(1);
+    expect(first.put).not.toHaveBeenCalledWith(OUTCOME_KEY, APP, expect.objectContaining({ kind: "opened" }));
+    expect(first.drop).not.toHaveBeenCalled();
+    const second = deps({ pendingMap: { [KEY]: entry() }, openPulls: vi.fn().mockResolvedValue(ok([{ number: 9, branch: BRANCH, title: "x", headSha: "b".repeat(40), base: "main" }])) });
+    expect(await settleTransitive(now, deadline(), second)).toEqual({ opened: 1, deleted: 0, expired: 0 });
+    expect(second.createPull).not.toHaveBeenCalled();
+    expect(second.record).toHaveBeenCalledTimes(1);
+    expect(second.put).toHaveBeenCalledWith(OUTCOME_KEY, APP, expect.objectContaining({ kind: "opened", pr: 9 }));
+    expect(second.drop).toHaveBeenCalledWith(PENDING_KEY, KEY);
+  });
+});

@@ -7,12 +7,13 @@ import { fakeDb } from "@/lib/data/fake-db";
 // Watchbell 1.8.8 (docs/superpowers/specs/2026-12-04-watchbell-transitive-dependency-fixes-design.md): the owner's
 // request for a lockfile-only fix of the transitive advisories.
 const key = Buffer.alloc(32, 4).toString("base64");
-const h = vi.hoisted(() => ({ current: null as null | { db: () => unknown }, actions: vi.fn() }));
+const h = vi.hoisted(() => ({ current: null as null | { db: () => unknown }, actions: vi.fn(), paused: vi.fn() }));
 vi.mock("@/db/client", () => ({ db: () => (h.current as { db: () => unknown }).db() }));
 vi.mock("@/lib/env", () => ({ serverEnv: () => ({ OPS_ENCRYPTION_KEY: key }) }));
 vi.mock("./actions-lockfile-db", () => ({ readActionsRepo: h.actions, dispatchLockfileUpdate: vi.fn() }));
 vi.mock("./provider-action-db", () => ({ finish: vi.fn(), targetQuota: vi.fn() }));
 vi.mock("@/lib/extensions", () => ({ extensions: { nav: [], palette: [] } }));
+vi.mock("./sections-db", () => ({ pausedSections: h.paused }));
 
 import { DEPS_COPY } from "@/lib/copy/edition";
 import { NEED_WRITE_TOKEN } from "./deps-pr";
@@ -51,11 +52,14 @@ const sqlOf = (v: unknown) => new PgDialect().sqlToQuery(v as never);
 beforeEach(() => {
   h.current = null;
   h.actions.mockReset().mockResolvedValue("acme/actions");
+  h.paused.mockReset().mockResolvedValue(new Set());
 });
+// 1.8.10: the pending slot is claimed with one conditional upsert; a row back means the claim won.
+const CLAIMED = [[{ key: "deps.transitivePending" }]];
 
 describe("requestTransitiveFix (1.8.8)", () => {
   it("dispatches one fix with the payload and remembers it atomically", async () => {
-    const f = fakeDb([[writeAcc], [link], [], [vuln("minimatch"), vuln("glob"), vuln("next", { direct: true })]]);
+    const f = fakeDb([[writeAcc], [link], [], [vuln("minimatch"), vuln("glob"), vuln("next", { direct: true })]], CLAIMED);
     h.current = f;
     const g = github();
     const r = await requestTransitiveFix(APP, REPO, { fetch: g.fetch });
@@ -102,7 +106,7 @@ describe("requestTransitiveFix (1.8.8)", () => {
     expect(await requestTransitiveFix(APP, REPO, { fetch: github().fetch })).toEqual({ ok: false, error: "Nothing to fix: no transitive package has a fixed version for its open advisories." });
     h.current = fakeDb([[writeAcc], [link], [], [vuln("minimatch")]]);
     expect(await requestTransitiveFix(APP, REPO, { fetch: github({ branchExists: true }).fetch })).toMatchObject({ ok: false, error: expect.stringMatching(/^Branch watchpost\/deps-[0-9a-f]{8} already exists\. Ask again after the next scan\.$/) });
-    h.current = fakeDb([[writeAcc], [link], [], [vuln("minimatch")]]);
+    h.current = fakeDb([[writeAcc], [link], [], [vuln("minimatch")]], CLAIMED);
     const off = github({ dispatch: 404 });
     expect(await requestTransitiveFix(APP, REPO, { fetch: off.fetch })).toMatchObject({ ok: false, error: expect.stringMatching(/^GitHub Actions couldn't be reached: /) });
   });
@@ -134,7 +138,7 @@ describe("requestTransitiveFix, final review fixes (1.8.8)", () => {
   });
 
   it("remembers the app's folder and clears a late entry of the same branch (I3, I5)", async () => {
-    const f = fakeDb([[writeAcc], [link], [], [vuln("minimatch")]]);
+    const f = fakeDb([[writeAcc], [link], [], [vuln("minimatch")]], CLAIMED);
     h.current = f;
     const g = github();
     expect(await requestTransitiveFix(APP, REPO, { fetch: g.fetch })).toMatchObject({ ok: true });
@@ -144,5 +148,76 @@ describe("requestTransitiveFix, final review fixes (1.8.8)", () => {
     expect(sqlOf((drop!.calls.find((c) => c.method === "set")!.args[0] as { value: unknown }).value).sql).toContain(" - ");
     const upsert = writes.find((x) => x.kind === "insert")!.calls.find((c) => c.method === "onConflictDoUpdate")?.args[0] as { set: { value: unknown } };
     expect(JSON.stringify(sqlOf(upsert.set.value).params)).toContain('\\"dir\\":null');
+  });
+});
+
+describe("requestTransitiveFix, 1.8.8 deferred minors (1.8.10)", () => {
+  const claimOf = (f: ReturnType<typeof fakeDb>) => f.writes.find((x) => x.table === settings && x.kind === "insert")?.calls.find((c) => c.method === "onConflictDoUpdate")?.args[0] as { setWhere?: unknown } | undefined;
+
+  it("M3: the claim is one conditional statement: it writes only when neither the branch nor this app waits", async () => {
+    const f = fakeDb([[writeAcc], [link], [], [vuln("minimatch")]], CLAIMED);
+    h.current = f;
+    expect(await requestTransitiveFix(APP, REPO, { fetch: github().fetch })).toMatchObject({ ok: true });
+    const where = claimOf(f)?.setWhere;
+    expect(where).toBeDefined();
+    const q = sqlOf(where);
+    expect(q.sql).toContain("jsonb_path_exists");
+    expect(JSON.stringify(q.params)).toContain(APP);
+    // the claim comes before the dispatch: a lost claim sends nothing
+    expect(f.writes.findIndex((x) => x.kind === "insert")).toBe(0);
+  });
+
+  it("M3: a lost claim refuses with the waiting text and dispatches nothing", async () => {
+    h.current = fakeDb([[writeAcc], [link], [], [vuln("minimatch")]], [[]]);
+    const g = github();
+    expect(await requestTransitiveFix(APP, REPO, { fetch: g.fetch })).toEqual({ ok: false, error: "A request for this app is already waiting for GitHub Actions." });
+    expect(dispatched(g)).toEqual([]);
+  });
+
+  it("M3: another app of the same repository folder waiting refuses", async () => {
+    const other = "44444444-4444-4444-8444-444444444444";
+    h.current = fakeDb([[writeAcc], [link], [{ value: { "acme/acme-notes#watchpost/deps-0a0b0c0d": { appId: other, repoId: REPO, dir: null } } }]]);
+    const g = github();
+    expect(await requestTransitiveFix(APP, REPO, { fetch: g.fetch })).toEqual({ ok: false, error: "Another app in the same folder of acme/acme-notes is already waiting for GitHub Actions. Ask again when it finishes." });
+    expect(dispatched(g)).toEqual([]);
+  });
+
+  it("final review: another folder's app that shares this lockfile refuses (one lockfile, one request)", async () => {
+    const other = "55555555-5555-4555-8555-555555555555";
+    h.current = fakeDb([[writeAcc], [link], [{ value: { "acme/acme-notes#watchpost/deps-apps-admin-0a0b0c0d": { appId: other, repoId: REPO, dir: "apps/admin", lockfile: "package-lock.json" } } }]]);
+    const g = github();
+    expect(await requestTransitiveFix(APP, REPO, { fetch: g.fetch })).toEqual({ ok: false, error: "Another app of acme/acme-notes that uses package-lock.json is already waiting for GitHub Actions. Ask again when it finishes." });
+    expect(dispatched(g)).toEqual([]);
+  });
+
+  it("final review: the claim also refuses a waiting entry of the same repository and lockfile", async () => {
+    const f = fakeDb([[writeAcc], [link], [], [vuln("minimatch")]], CLAIMED);
+    h.current = f;
+    expect(await requestTransitiveFix(APP, REPO, { fetch: github().fetch })).toMatchObject({ ok: true });
+    const q = sqlOf(claimOf(f)?.setWhere);
+    expect(q.sql).toContain("@.lockfile == $l");
+    expect(JSON.stringify(q.params)).toContain('\\"l\\":\\"package-lock.json\\"');
+  });
+
+  it("M3: a failed dispatch gives the claim back", async () => {
+    const f = fakeDb([[writeAcc], [link], [], [vuln("minimatch")]], CLAIMED);
+    h.current = f;
+    expect(await requestTransitiveFix(APP, REPO, { fetch: github({ dispatch: 404 }).fetch })).toMatchObject({ ok: false, error: expect.stringMatching(/^GitHub Actions couldn't be reached: /) });
+    const back = f.writes.find((x) => x.table === settings && x.kind === "update");
+    expect(back).toBeDefined();
+    expect(sqlOf((back!.calls.find((c) => c.method === "set")!.args[0] as { value: unknown }).value).sql).toContain(" - ");
+  });
+
+  it("M2: DevOps off refuses before reading the repository", async () => {
+    h.paused.mockResolvedValue(new Set(["devops"]));
+    h.current = fakeDb([[writeAcc]]);
+    expect(await requestTransitiveFix(APP, REPO, { fetch: github().fetch })).toEqual({ ok: false, error: "DevOps is off (Manage › Sections), so nothing would pick the request up. Turn it on first." });
+  });
+
+  it("M2: a gone app refuses", async () => {
+    h.current = fakeDb([[writeAcc], [{ ...link, appGoneAt: new Date("2026-12-01T00:00:00Z") }]]);
+    const g = github();
+    expect(await requestTransitiveFix(APP, REPO, { fetch: g.fetch })).toEqual({ ok: false, error: "This app is gone from its provider." });
+    expect(dispatched(g)).toEqual([]);
   });
 });
