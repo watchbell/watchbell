@@ -1,3 +1,4 @@
+import { docsPath } from "../lib/paths";
 import type { HomeCopy } from "./types";
 
 // English home copy: the approved mockup (mockup/site-home.html), word for word.
@@ -205,7 +206,15 @@ export const homeEn: HomeCopy = {
           </>
         ),
       },
-      { q: "Is there a Docker image?", a: "Not yet. Use npm or the installers." },
+      {
+        q: "Is there a Docker image?",
+        a: (
+          <>
+            Yes: <code>ghcr.io/watchbell/watchbell</code>, for amd64 and arm64. See{" "}
+            <a href={docsPath("en", "docker")}>Docker and Kubernetes</a>.
+          </>
+        ),
+      },
       { q: "Does it need AI?", a: "No. Every AI feature is optional and off until you add your own key." },
     ],
   },

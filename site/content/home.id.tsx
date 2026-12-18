@@ -1,3 +1,4 @@
+import { docsPath } from "../lib/paths";
 import type { HomeCopy } from "./types";
 
 // Indonesian home copy: the same sections and facts as home.en.tsx. Product, page and menu names, commands and the
@@ -210,7 +211,15 @@ export const homeId: HomeCopy = {
           </>
         ),
       },
-      { q: "Ada image Docker?", a: "Belum. Pakai npm atau installer-nya." },
+      {
+        q: "Ada image Docker?",
+        a: (
+          <>
+            Ada: <code>ghcr.io/watchbell/watchbell</code>, untuk amd64 dan arm64. Lihat{" "}
+            <a href={docsPath("id", "docker")}>Docker dan Kubernetes</a>.
+          </>
+        ),
+      },
       { q: "Butuh AI?", a: "Tidak. Semua fitur AI opsional dan mati sampai kamu menambahkan key sendiri." },
     ],
   },

@@ -10,6 +10,7 @@ Halaman-halaman ini menjelaskan cara memasangnya dan cara memakai setiap bagiann
 ## Mulai di sini
 
 1. [Instalasi](install.md): installer Linux dan Windows, langkah manual untuk macOS, upgrade, dan uninstall.
+   [Docker dan Kubernetes](docker.md): container image, Docker Compose, Kubernetes, dan OpenShift.
 2. [Pertama kali dijalankan](first-run.md): kode setup, akun owner, aplikasi authenticator, dan apa yang harus
    dilakukan kalau Anda tidak bisa masuk.
 3. [Menghubungkan provider](providers.md): token yang dibutuhkan tiap provider dan izin paling kecil yang sudah cukup.

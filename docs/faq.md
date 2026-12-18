@@ -42,7 +42,8 @@ stays on.
 
 ### Is there a Docker image?
 
-Not yet. Use the installers or the [manual steps](install.md#macos-and-manual-installs).
+Yes: `ghcr.io/watchbell/watchbell`, for amd64 and arm64. [Docker and Kubernetes](docker.md) has `docker run`, Compose,
+and a Kubernetes and OpenShift example.
 
 ### Is there an installer for macOS?
 

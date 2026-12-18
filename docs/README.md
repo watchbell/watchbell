@@ -10,6 +10,7 @@ pages.
 ## Start here
 
 1. [Install](install.md): Linux and Windows installers, manual steps for macOS, upgrade and uninstall.
+   [Docker and Kubernetes](docker.md): the container image, Docker Compose, Kubernetes and OpenShift.
 2. [First run](first-run.md): the setup code, the owner account, the authenticator app, and what to do when you are
    locked out.
 3. [Connect providers](providers.md): which token each provider needs and the smallest permissions that work.
