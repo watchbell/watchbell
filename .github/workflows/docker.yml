@@ -1,0 +1,121 @@
+# Watchbell container image (ghcr.io/watchbell/watchbell): the npm package of the version in app/package.json on
+# Node.js 24, for linux/amd64 and linux/arm64. See Dockerfile and docs/docker.md.
+#
+# - pull request: builds it for amd64 and starts it once (as OpenShift would: a random user in group 0), no push.
+# - push to main that changes the version or these files, and Run workflow: the same test, then the push. A release
+#   commit can land before npm has the version, so the job waits for npm (up to 30 minutes).
+# Tags: <version>, <major>.<minor>, and latest when it is npm's latest. Only GITHUB_TOKEN is used, no other secret.
+name: Container image
+on:
+  push:
+    branches: [main]
+    paths: [Dockerfile, .dockerignore, .github/workflows/docker.yml, app/package.json]
+  pull_request:
+    paths: [Dockerfile, .dockerignore, .github/workflows/docker.yml, app/package.json]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Watchbell version on npm (empty = the one in app/package.json)
+        type: string
+        default: ""
+permissions:
+  contents: read
+concurrency:
+  group: container-image-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  IMAGE: ghcr.io/watchbell/watchbell
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Pick the version
+        id: v
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          version="${INPUT_VERSION:-}"
+          [ -n "$version" ] || version="$(node -p 'require("./app/package.json").version')"
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Not a version: $version"; exit 1
+          fi
+          on_npm() { [ "$(npm view "watchbell@$1" version 2>/dev/null)" = "$1" ]; }
+          if ! on_npm "$version"; then
+            if [ "$EVENT" = "pull_request" ]; then
+              echo "watchbell@$version is not on npm yet; the test uses npm's latest."
+              version="$(npm view watchbell version)"
+            else
+              for i in $(seq 1 30); do
+                echo "Waiting for watchbell@$version on npm ($i/30)..."; sleep 60
+                on_npm "$version" && break
+              done
+              on_npm "$version" || { echo "::error::watchbell@$version is not on npm"; exit 1; }
+            fi
+          fi
+          latest="$(npm view watchbell version)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "minor=${version%.*}" >> "$GITHUB_OUTPUT"
+          echo "latest=$([ "$version" = "$latest" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "Watchbell $version (npm latest: $latest)"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build for the test (amd64)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          build-args: WATCHBELL_VERSION=${{ steps.v.outputs.version }}
+          tags: watchbell:test
+          load: true
+
+      - name: Start it once
+        run: |
+          set -euo pipefail
+          docker volume create watchbell-test >/dev/null
+          # A random user in group 0, as OpenShift runs it.
+          docker run -d --name watchbell --user 123456:0 -p 3100:3100 -v watchbell-test:/data watchbell:test
+          for i in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1:3100/api/health >/dev/null 2>&1; then break; fi
+            if [ "$(docker inspect -f '{{.State.Running}}' watchbell)" != "true" ]; then docker logs watchbell; exit 1; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:3100/api/health
+          echo
+          curl -fsS -o /dev/null -w 'setup page: %{http_code}\n' http://127.0.0.1:3100/setup
+          docker logs watchbell 2>&1 | grep -q 'setup code' || { docker logs watchbell; echo "::error::No setup code in the log"; exit 1; }
+          echo "The log shows the setup code."
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push (amd64, arm64)
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          build-args: WATCHBELL_VERSION=${{ steps.v.outputs.version }}
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ steps.v.outputs.version }}
+            ${{ env.IMAGE }}:${{ steps.v.outputs.minor }}
+            ${{ steps.v.outputs.latest == 'true' && format('{0}:latest', env.IMAGE) || '' }}

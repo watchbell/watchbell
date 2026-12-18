@@ -9,6 +9,7 @@ dan tidak butuh akun cloud apa pun untuk mulai.
 - [Yang Anda butuhkan](#yang-anda-butuhkan)
 - [Mengambil kode](#mengambil-kode)
 - [Instalasi cepat dengan npm](#instalasi-cepat-dengan-npm)
+- [Docker](#docker)
 - [Linux](#linux)
 - [Windows](#windows)
 - [macOS dan instalasi manual](#macos-dan-instalasi-manual)
@@ -165,6 +166,11 @@ di `~/.watchbell/.env` kalau link itu juga harus bisa dibuka dari komputer lain.
 (dan `PORT`) di file itu alih-alih memakai opsi; service membaca file tersebut.
 
 Sisa panduan ini membahas installer, yang mem-build Watchbell dari repository ini.
+
+## Docker
+
+Watchbell juga tersedia sebagai container image, `ghcr.io/watchbell/watchbell`. [Docker dan Kubernetes](docker.md)
+berisi `docker run`, Docker Compose, dan contoh untuk Kubernetes dan OpenShift.
 
 ## Linux
 

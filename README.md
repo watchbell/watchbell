@@ -297,8 +297,8 @@ it on a machine that stays on. [More](docs/faq.md#what-happens-when-my-laptop-sl
 **Can I run it on a server?** Yes. The same installer works on a Linux server. Put a reverse proxy with HTTPS in front
 if you want to reach it from elsewhere. [More](docs/faq.md#can-i-run-it-on-a-server-instead-of-a-laptop)
 
-**Is there a Docker image?** Not yet. Use the installers or the
-[manual steps](docs/install.md#macos-and-manual-installs).
+**Is there a Docker image?** Yes: `ghcr.io/watchbell/watchbell` (amd64 and arm64). [Docker and Kubernetes](docs/docker.md)
+has `docker run`, Compose, and a Kubernetes and OpenShift example.
 
 **Which time zone does it use?** The one in `WATCHBELL_TIMEZONE`. A new install gets your computer's: the installers
 and the npm CLI write it into a new `.env`, and you can change it there. An install from before 1.1 stays on WIB

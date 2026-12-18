@@ -9,6 +9,7 @@ start.
 - [What you need](#what-you-need)
 - [Get the code](#get-the-code)
 - [Quick install with npm](#quick-install-with-npm)
+- [Docker](#docker)
 - [Linux](#linux)
 - [Windows](#windows)
 - [macOS and manual installs](#macos-and-manual-installs)
@@ -158,6 +159,11 @@ address) in `~/.watchbell/.env` when they should work on the other computers too
 (and `PORT`) in that file instead of the options; the service reads the file.
 
 The rest of this guide covers the installers, which build Watchbell from this repository.
+
+## Docker
+
+Watchbell is also a container image, `ghcr.io/watchbell/watchbell`. [Docker and Kubernetes](docker.md) has
+`docker run`, Docker Compose, and a Kubernetes and OpenShift example.
 
 ## Linux
 

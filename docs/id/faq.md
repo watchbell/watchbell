@@ -46,7 +46,8 @@ sepanjang waktu, jalankan di mesin yang selalu menyala.
 
 ### Apakah ada Docker image?
 
-Belum. Pakai installer atau [langkah manual](install.md#macos-dan-instalasi-manual).
+Ada: `ghcr.io/watchbell/watchbell`, untuk amd64 dan arm64. [Docker dan Kubernetes](docker.md) berisi `docker run`,
+Compose, dan contoh untuk Kubernetes dan OpenShift.
 
 ### Apakah ada installer untuk macOS?
 
