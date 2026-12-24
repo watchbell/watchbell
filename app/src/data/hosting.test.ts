@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { COST_RANK, HOSTING_CHECKED_ON, HOSTING_SOURCES, HOSTS, type LangId, LANGS } from "./hosting";
 
-const ALL: LangId[] = ["nextjs", "static", "node", "python", "php", "go", "java", "dotnet", "ruby", "docker"];
+const ALL: LangId[] = ["nextjs", "static", "node", "python", "php", "go", "java", "dotnet", "ruby", "docker", "rust"];
 
 describe("hosting data (Deploy an app)", () => {
   it("has a tile for every language, once each, with a verdict and at least one host", () => {
@@ -24,13 +24,14 @@ describe("hosting data (Deploy an app)", () => {
       expect(ranks, l.id).toEqual([...ranks].sort((a, b) => a - b));
     }
   });
-  it("links only to official https pages; guides have steps that end with Uptime", () => {
+  it("links only to official https pages; guides have steps that end with Add an app", () => {
     for (const h of Object.values(HOSTS)) {
       expect(h.newUrl, h.id).toMatch(/^https:\/\//);
       expect(h.source, h.id).toMatch(/^https:\/\//);
       if (h.cost === "guide") {
         expect(h.guide?.length ?? 0, h.id).toBeGreaterThanOrEqual(3);
-        expect(h.guide?.at(-1), h.id).toMatch(/Uptime/);
+        expect(h.guide?.at(-1), h.id).toMatch(/Add an app/);
+        expect(h.guide?.join(" "), h.id).not.toMatch(/add (it|its address) to Uptime/i);
       } else expect(h.guide, h.id).toBeUndefined();
     }
   });
@@ -41,8 +42,29 @@ describe("hosting data (Deploy an app)", () => {
   it("says nothing the 12 Nov re-check doesn't (review M2)", () => {
     const all = JSON.stringify({ HOSTS, LANGS });
     expect(all).not.toMatch(/deleted after 30 days|no database on new accounts|; comfortable for Spring Boot/);
-    expect(HOSTS.railway.price).toBe("$5 trial, then $1 credit or $5/mo");
+  });
+  it("says what the 24 Dec re-check found: Railway is free with $5 a month, Northflank needs a card, Deno Deploy closes", () => {
+    const all = JSON.stringify({ HOSTS, LANGS });
+    expect(HOSTING_CHECKED_ON).toBe("24 Dec 2026");
+    expect(HOSTS.railway.cost).toBe("free");
+    expect(HOSTS.railway.price).toBe("Free: $5 credit a month");
+    expect(all).not.toMatch(/\$1 (a month of )?credit|card may be asked|may ask for a card/);
+    for (const l of LANGS) for (const h of l.hosts) {
+      if (h.host === "railway") expect(h.catch, l.id).toMatch(/\$5|sleeps/);
+      if (h.host === "northflank") expect(h.catch, l.id).toMatch(/card required/);
+      if (h.host === "deno") expect(h.catch, l.id).toMatch(/closes April 2027/);
+    }
+    expect(HOSTS.northflank.price).toBe("Free, card required");
+    expect(HOSTS.deno.price).toBe("Free until April 2027");
     expect(LANGS.find((l) => l.id === "nextjs")?.hosts.find((h) => h.host === "cloudflare")?.catch).toMatch(/10 ms CPU/);
+  });
+  it("Rust runs on Render, Cloudflare (WebAssembly), Northflank and Fly.io, in cost order, with a source for each", () => {
+    const rust = LANGS.find((l) => l.id === "rust");
+    expect(rust?.github).toEqual(["Rust"]);
+    expect(rust?.hosts.map((h) => h.host)).toEqual(["render", "cloudflare", "northflank", "fly"]);
+    expect(rust?.hosts.find((h) => h.host === "cloudflare")?.catch).toMatch(/WebAssembly/);
+    const urls = HOSTING_SOURCES.map(([, u]) => u);
+    for (const id of ["render", "cloudflare", "northflank", "fly"]) expect(urls).toContain(HOSTS[id].source);
   });
   it("is dated, and names its sources", () => {
     expect(HOSTING_CHECKED_ON).toMatch(/^\d{1,2} [A-Z][a-z]{2} 20\d\d$/);

@@ -177,6 +177,9 @@ update pull requests when you allow that. It never pushes to your default branch
   automatic merges). Nothing else (GitHub adds Metadata: Read itself).
 - To add the CI workflow from [Build files](pages.md) (`.github/workflows/ci.yml`), the token also needs Workflows: Read
   and write. Without it the pull request still opens, without that file, and says so.
+- To start an app's deploy workflow from Watchbell (the **Deploy** button on an app added by its address), the token also
+  needs Actions: Read and write. Without it the button stays off and says what to add. See
+  [Any language, any host](any-language.md).
 - Set an expiry date.
 
 See [Auto-actions](auto-actions.md#automatic-security-fixes).

@@ -29,7 +29,7 @@ docker logs watchbell 2>&1 | grep "setup code"
 Buka http://localhost:3100/setup, masukkan kodenya, lalu buat akun owner ([Pertama kali](first-run.md) menjelaskan
 sisanya). Kodenya berlaku 24 jam; restart menggantinya dengan kode baru.
 
-Tag: `latest`, satu rilis seperti `1.8.10`, dan `1.8` (`1.8.x` terbaru). Di server, pakai tag rilis supaya upgrade
+Tag: `latest`, satu rilis seperti `1.9.0`, dan `1.9` (`1.9.x` terbaru). Di server, pakai tag rilis supaya upgrade
 terjadi saat Anda memilihnya.
 
 Pengaturan yang biasanya ada di `.env` juga bisa diberikan dengan `-e`, misalnya `-e WATCHBELL_TIMEZONE=Asia/Jakarta`.
@@ -43,7 +43,7 @@ belakang proxy), isi `WATCHBELL_SITE_URL` dengan alamat itu, dan kalau ada rever
 ```yaml
 services:
   watchbell:
-    image: ghcr.io/watchbell/watchbell:1.8.10
+    image: ghcr.io/watchbell/watchbell:1.9.0
     restart: unless-stopped
     ports:
       - "3100:3100"
@@ -65,8 +65,8 @@ yang penting:
 - **Satu replica, strategy `Recreate`.** Database-nya satu file yang hanya boleh dibuka satu proses; dua pod sekaligus,
   walau sebentar saat rolling update, akan berebut file itu.
 - **`enableServiceLinks: false`.** Kubernetes menambahkan variable dengan nama setiap Service ke dalam pod. Untuk Service
-  bernama `watchbell`, salah satunya `WATCHBELL_PORT=tcp://10.x.x.x:3100`, yang dibaca Watchbell sebagai port-nya sehingga
-  ia menolak start.
+  bernama `watchbell`, salah satunya `WATCHBELL_PORT=tcp://10.x.x.x:3100`. Sejak 1.9 Watchbell mengabaikan nilai seperti
+  itu dan menulis catatan di log (sebelum 1.9 ia menolak start); mematikan service link membuat log tetap bersih.
 - **Alamatnya.** Isi `WATCHBELL_SITE_URL` dengan alamat HTTPS yang dibuka orang, dan `WATCHBELL_TRUSTED_PROXY_HOPS=1`
   untuk ingress controller atau router OpenShift di depannya.
 
@@ -101,7 +101,7 @@ spec:
       enableServiceLinks: false
       containers:
         - name: watchbell
-          image: ghcr.io/watchbell/watchbell:1.8.10
+          image: ghcr.io/watchbell/watchbell:1.9.0
           ports:
             - containerPort: 3100
               name: http

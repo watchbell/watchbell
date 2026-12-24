@@ -1,6 +1,6 @@
 {
   "name": "watchbell",
-  "version": "1.8.10",
+  "version": "1.9.0",
   "private": true,
   "scripts": {
     "dev": "cross-env NEXT_TELEMETRY_DISABLED=1 next dev --port 3100",
@@ -59,7 +59,7 @@
     "shadcn": "^4.22.1",
     "tailwindcss": "^4",
     "typescript": "^5.9.3",
-    "vite": "^8.3.4",
+    "vite": "^8.4.4",
     "vitest": "^5.0.3"
   },
   "engines": {

@@ -3,7 +3,9 @@ import { brandStyle, DEFAULT_BRAND, displayName } from "@/lib/branding";
 import { publicBrand } from "@/lib/data/branding-db";
 import { Banner } from "@/components/kit";
 import { serverEnv } from "@/lib/env";
-import { isDemo, usesLocalAuth } from "@/lib/mode";
+import { redirect } from "next/navigation";
+import { ownerExists } from "@/lib/local-auth/setup";
+import { isDemo, mode, usesLocalAuth } from "@/lib/mode";
 import { DemoSignInForm } from "./demo-form";
 import { PasswordSignInForm } from "./password-form";
 import { SignInForm } from "./signin-form";
@@ -20,8 +22,19 @@ const SELFHOST_ERRORS: Record<string, string> = {
   "not-member": "That account isn't on this console. Ask an owner to add you.",
 };
 
+// A public page reads the database at most until the first owner exists (see lib/data/public-reads.test.ts): an owner,
+// once there, stays, so the answer is kept for the life of the process.
+let ownerSeen = false;
+async function ownerKnown(): Promise<boolean> {
+  if (!ownerSeen) ownerSeen = await ownerExists();
+  return ownerSeen;
+}
+
 export default async function SignInPage({ searchParams }: { searchParams: Promise<{ error?: string; next?: string }> }) {
   const { error, next } = await searchParams;
+  // A self-hosted Watchbell with no owner yet has nobody who could sign in: first run goes to /setup (also when it
+  // runs in a container, where `watchbell run` doesn't open the browser there).
+  if (mode() === "selfhost" && !(await ownerKnown())) redirect("/setup");
   const selfhost = usesLocalAuth();
   const errors = selfhost ? SELFHOST_ERRORS : ERRORS;
   const nextPath = typeof next === "string" ? next : undefined;

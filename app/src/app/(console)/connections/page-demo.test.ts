@@ -48,7 +48,7 @@ describe("Connections in demo", () => {
   it("shows every seeded account as a demo account, with no attention banner", async () => {
     process.env.WATCHPOST_MODE = "demo";
     const out = await render();
-    expect(out.match(/Demo account/g)?.length).toBe(7); // Vercel, Supabase, Neon, Firebase, Turso, Upstash, Cloudflare
+    expect(out.match(/Demo account/g)?.length).toBe(8); // Vercel, Supabase, Neon, Firebase, Turso, Upstash, Cloudflare, GitHub (the by-address apps' repositories)
     expect(out).not.toContain("Can&#x27;t read");
     expect(out).not.toContain("need attention");
   });
@@ -71,7 +71,7 @@ describe("Connections grid (1.2)", () => {
     expect(tiles).toEqual([
       ["Vercel", "Connected"], ["Cloudflare", "Connected"],
       ["Supabase", "Connected"], ["Neon", "Connected"], ["Firebase", "Connected"], ["Turso", "Connected"], ["Upstash", "Connected"],
-      ["GitHub", "Not connected"], ["GitHub (PR write)", "Not connected"],
+      ["GitHub", "Connected"], ["GitHub (PR write)", "Not connected"],
       ["Google Drive", expect.any(String)],
     ]);
   });

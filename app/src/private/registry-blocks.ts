@@ -37,6 +37,8 @@ export function mergeExtensions(...parts: Part[]): Extension {
     if (p.telegramCallback) out.telegramCallback = p.telegramCallback;
     if (p.runner) out.runner = p.runner;
     if (p.RepoPreviewSlot) out.RepoPreviewSlot = p.RepoPreviewSlot;
+    if (p.StatusPictureSlot) out.StatusPictureSlot = p.StatusPictureSlot;
+    if (p.pictures) out.pictures = p.pictures;
     if (p.explainBuild) out.explainBuild = p.explainBuild;
   }
   return out;

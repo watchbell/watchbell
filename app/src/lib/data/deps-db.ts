@@ -3,14 +3,15 @@ import type { TransitiveProgress } from "@/lib/deps/transitive-steps";
 import { effectiveDeps, STALE_NOTE } from "@/lib/deps/auto-policy";
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, notInArray, sql } from "drizzle-orm";
 import { db } from "@/db/client";
-import { accounts, appRepos, dependencyPrs, dependencyScans, dependencyVulns, type DepSeverity, githubRepos, resources, settings } from "@/db/schema";
+import { accounts, appRepos, dependencyPrs, dependencyScans, dependencyVulns, type DepSeverity, type Ecosystem, githubRepos, resources, settings } from "@/db/schema";
 import { openOrNull } from "@/lib/crypto";
 import { serverEnv } from "@/lib/env";
 import { isUuid } from "@/lib/ids";
-import { type Dep, depsFromManifest, directNames, LOCKFILES, type LockKind, parseLockfile, parseManifest } from "@/lib/deps/lockfile";
-import { findings } from "@/lib/deps/osv";
+import { type Dep, depsFromManifest, directNames, isApproximate, LOCKFILES, type LockKind, parseLockfile, parseManifest, skippedCount } from "@/lib/deps/lockfile";
+import { findings, type FoundVuln } from "@/lib/deps/osv";
+import { OVERRIDE_PINS_KEY, overrideNames } from "@/lib/deps/transitive";
 import { advisories, queryBatch } from "@/lib/deps/osv-client";
-import { cleanRootDir, dirText, inDir, lockCoversDir, unusableRootDir, workspaceCovers } from "@/lib/deps/root-dir";
+import { appRootDir, cleanRootDir, dirText, inDir, lockCoversDir, unusableRootDir, workspaceCovers } from "@/lib/deps/root-dir";
 import { idsToRead, knownFindings, mergeDependabot, type OpenVuln, planVulns, rank, scanDue, scanOrder, upgradesFor } from "@/lib/deps/plan";
 import { branchExists, dependabotAlerts, LOCKFILE_MAX_BYTES, type RootFile, repoFile, rootFiles } from "@/lib/providers/github-deps";
 import { productionCandidate, scanBranchOf, scanFallbackOf } from "@/lib/deps/branch";
@@ -58,7 +59,8 @@ async function scanAll(): Promise<boolean> {
   return row?.value === true;
 }
 
-// An app's folder from its resources.meta: the usable Root Directory, or the text of one that couldn't be used; and its
+// An app's folder from its resources.meta: the usable Root Directory (1.9: or the folder an app added by its address
+// keeps, meta.rootDir; root-dir.ts appRootDir), or the text of one that couldn't be used; and its
 // Vercel production branch (null: none, or not a plain branch name). 1.2.2 (D15): the Git branch the live production
 // deployment was really built from (meta.productionSource) comes first: production can be built from another branch.
 // `fallback` (only when there is one): the production branch, tried next.
@@ -66,7 +68,7 @@ export type ScanDir = { dir: string | null; unsupported: string | null; branch: 
 const dirOf = (meta: Record<string, unknown> | null): ScanDir => {
   const fallback = scanFallbackOf(meta);
   return {
-    dir: cleanRootDir((meta ?? {}).rootDirectory), unsupported: unusableRootDir((meta ?? {}).rootDirectoryUnsupported),
+    dir: appRootDir(meta), unsupported: unusableRootDir((meta ?? {}).rootDirectoryUnsupported),
     branch: productionCandidate(scanBranchOf(meta), null), ...(fallback ? { fallback } : {}),
   };
 };
@@ -115,14 +117,42 @@ async function openVulns(repoId: string): Promise<(OpenVuln & { source: "osv" | 
   return db().select({
     id: dependencyVulns.id, package: dependencyVulns.package, installedVersion: dependencyVulns.installedVersion, vulnId: dependencyVulns.vulnId,
     severity: dependencyVulns.severity, fixedVersion: dependencyVulns.fixedVersion, summary: dependencyVulns.summary, aliases: dependencyVulns.aliases,
-    dev: dependencyVulns.dev, direct: dependencyVulns.direct, source: dependencyVulns.source,
+    dev: dependencyVulns.dev, direct: dependencyVulns.direct, source: dependencyVulns.source, ecosystem: dependencyVulns.ecosystem,
   }).from(dependencyVulns).where(and(eq(dependencyVulns.repoId, repoId), isNull(dependencyVulns.resolvedAt))).limit(MAX_OPEN);
 }
 
-function pickLockfile(files: RootFile[], dir: string | null): { path: string; kind: Exclude<LockKind, "package-json">; sha: string } | null {
+// 1.9: the OSV ecosystem of each file kind.
+const ECOSYSTEM_OF: Record<Exclude<LockKind, "package-json">, Ecosystem> = {
+  npm: "npm", pnpm: "npm", yarn: "npm", bun: "npm", composer: "Packagist", gomod: "Go", poetry: "PyPI", uv: "PyPI", pipfile: "PyPI",
+  requirements: "PyPI", gradle: "Maven", pom: "Maven", cargo: "crates.io",
+};
+export type PickedFile = { path: string; kind: Exclude<LockKind, "package-json">; sha: string; ecosystem: Ecosystem };
+
+// The folder's dependency files, one per ecosystem: the first of LOCKFILES the folder has for it, so the most exact file
+// wins (a lockfile over a manifest: poetry.lock over requirements.txt, gradle.lockfile over pom.xml). Several ecosystems
+// are scanned side by side (Laravel with a Vite front end: package.json's lockfile and composer.lock).
+export function pickLockfiles(files: RootFile[], dir: string | null): PickedFile[] {
+  const out: PickedFile[] = [];
   for (const l of LOCKFILES) {
+    const ecosystem = ECOSYSTEM_OF[l.kind];
+    if (out.some((p) => p.ecosystem === ecosystem)) continue;
     const f = files.find((x) => x.name === l.path);
-    if (f) return { path: inDir(dir, l.path), kind: l.kind, sha: f.sha };
+    if (f) out.push({ path: inDir(dir, l.path), kind: l.kind, sha: f.sha, ecosystem });
+  }
+  return out;
+}
+
+const npmLockOf = (files: RootFile[], dir: string | null): PickedFile | null => pickLockfiles(files, dir).find((p) => p.ecosystem === "npm") ?? null;
+const listed = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
+
+// What another ecosystem's file says about itself: approximate versions (pom.xml's declared ones; requirements.txt with
+// lines that pin no exact version).
+function approxNote(f: PickedFile, text: string): string | null {
+  const name = f.path.split("/").pop();
+  if (f.kind === "pom") return `The versions come from ${name} (approximate: packages that come through other packages aren't known without running Maven).`;
+  if (f.kind === "requirements" && isApproximate(f.kind, text)) {
+    const n = skippedCount(f.kind, text);
+    return `The versions come from ${name} (approximate): ${n} line${n === 1 ? "" : "s"} without a pinned version ${n === 1 ? "was" : "were"} skipped.`;
   }
   return null;
 }
@@ -164,7 +194,11 @@ export async function scanRepo(token: string, repo: ScanTarget, deadline: number
   const oddNote = odd ? `The Vercel Root Directory "${odd}" couldn't be used (Watchbell reads plain folder names, at most 4 deep); scanned the repository root.` : null;
   const files = await rootFiles(token, repo.fullName, ref, gh(), dir);
   if (!files.ok) return fail(dir && files.kind === "missing" ? `The folder ${dirText(dir)} isn't in ${repo.fullName} on ${ref}.` : files.error);
-  let lock = pickLockfile(files.data, dir);
+  // 1.9: one file per ecosystem; npm keeps its own rules below (package.json without a lockfile, the workspace root's
+  // lockfile), the others are read as they are.
+  const picked = pickLockfiles(files.data, dir);
+  let lock = picked.find((p) => p.ecosystem === "npm") ?? null;
+  const others = picked.filter((p) => p.ecosystem !== "npm");
   const manifestFile = files.data.find((f) => f.name === "package.json") ?? null;
   let rootLock = false;
   let top: RootFile[] | null = null;
@@ -172,10 +206,12 @@ export async function scanRepo(token: string, repo: ScanTarget, deadline: number
     const t = await rootFiles(token, repo.fullName, ref, gh());
     if (!t.ok) return fail(t.error);
     top = t.data;
-    lock = pickLockfile(top, null);
+    lock = npmLockOf(top, null);
     rootLock = lock !== null;
   }
-  const blob = lock ? lock.sha : manifestFile ? `pkg:${manifestFile.sha}` : null;
+  const npmBlob = lock ? lock.sha : manifestFile ? `pkg:${manifestFile.sha}` : null;
+  // Every file read is in the key (npm's first, as before), so a change to any of them scans again.
+  const blob = [npmBlob, ...others.map((o) => o.sha)].filter(Boolean).join("+") || null;
   // A folder's key names the folder (a changed Root Directory scans again) and, with the root's lockfile, the folder's
   // package.json too (the workspace lockfile doesn't change when only that package.json does).
   // A root scan standing in for an unusable Root Directory has its own key too, so the card's note appears on the next run.
@@ -197,7 +233,8 @@ export async function scanRepo(token: string, repo: ScanTarget, deadline: number
   const manifestText = manifestFile ? await repoFile(token, repo.fullName, manifestPath, ref, PACKAGE_MAX_BYTES, gh()) : null;
   if (manifestText && !manifestText.ok) return fail(manifestText.error);
   const manifest = manifestText?.ok && manifestText.data ? parseManifest(manifestText.data) : null;
-  let deps: Dep[] | null = null;
+  const hasNpm = lock !== null || manifestFile !== null;
+  let npmDeps: Dep[] | null = null;
   let kind: LockKind = "package-json";
   let note: string | null = rootLock && lock ? `Scanned ${dirText(dir)} with the repository root's ${lock.path} (workspaces).` : null;
   if (lock) {
@@ -216,26 +253,57 @@ export async function scanRepo(token: string, repo: ScanTarget, deadline: number
       note = `The repository root's ${lock.path} isn't a workspace that includes ${dir}, so the versions come from ${manifestPath} ranges (approximate).`;
       lock = null;
     } else {
-      deps = text.data ? parseLockfile(lock.kind, text.data) : null;
+      npmDeps = text.data ? parseLockfile(lock.kind, text.data) : null;
       kind = lock.kind;
-      if (!deps) note = [note, `${lock.path} couldn't be read; the versions come from package.json ranges (approximate).`].filter(Boolean).join(" ");
+      if (!npmDeps) note = [note, `${lock.path} couldn't be read; the versions come from package.json ranges (approximate).`].filter(Boolean).join(" ");
     }
   }
-  if (!deps) {
-    deps = manifest ? depsFromManifest(manifest) : [];
+  if (!hasNpm) npmDeps = [];
+  else if (!npmDeps) {
+    npmDeps = manifest ? depsFromManifest(manifest) : [];
     kind = "package-json";
     note ??= lock ? null : "No lockfile: the versions come from package.json ranges (approximate).";
   } else {
     // Automatic security fixes: our PRs change only package.json, so the lockfile can lag behind a merged update while
     // Vercel's install already uses the new version. A direct package whose range no longer allows the lockfile's
     // version is read at the range's minimum (the advisory then resolves instead of being proposed again).
-    const eff = effectiveDeps(deps, manifest);
-    deps = eff.deps;
+    const eff = effectiveDeps(npmDeps, manifest);
+    npmDeps = eff.deps;
     if (eff.stale.length) note = [note, STALE_NOTE(eff.stale)].filter(Boolean).join(" ");
   }
+  // The npm file the versions came from (a lockfile that couldn't be read leaves package.json's ranges); the card's
+  // Lockfile row keeps naming the lockfile as before.
+  const npmFile = hasNpm ? (kind === "package-json" || !lock ? manifestPath : lock.path) : null;
+  const npmLockfilePath = hasNpm ? lock?.path ?? manifestPath : null;
+  const fileOf: Partial<Record<Ecosystem, string>> = npmFile ? { npm: npmFile } : {};
+
+  // 1.9: the other ecosystems' files. One that can't be read keeps its ecosystem's open rows as they are (neither
+  // updated nor resolved): a reader that fails isn't evidence that the advisories are gone.
+  const otherDeps: Dep[] = [];
+  const kept = new Set<Ecosystem>();
+  const otherNotes: string[] = [];
+  for (const o of others) {
+    if (left() < 2_000) return fail("Time budget used before the lockfile was read; the next run tries again.");
+    const text = await repoFile(token, repo.fullName, o.path, ref, LOCKFILE_MAX_BYTES, { ...opts, timeoutMs: Math.max(1000, Math.min(left(), 20_000)) });
+    if (!text.ok) return fail(text.error);
+    const read = text.data ? parseLockfile(o.kind, text.data) : null;
+    if (!read) {
+      kept.add(o.ecosystem);
+      otherNotes.push(`${o.path} couldn't be read; its advisories are kept from the last scan.`);
+      continue;
+    }
+    otherDeps.push(...read);
+    fileOf[o.ecosystem] = o.path;
+    const approx = approxNote(o, text.data!);
+    if (approx) otherNotes.push(approx);
+  }
+  const deps = [...npmDeps, ...otherDeps];
+  const readNote = others.length
+    ? `Read ${listed(Object.entries(fileOf).map(([eco, path]) => `${path} (${eco})`))}.`
+    : null;
 
   const open = await openVulns(repo.id);
-  let found: ReturnType<typeof findings> = [];
+  let found: FoundVuln[] = [];
   if (deps.length) {
     const ids = await queryBatch(deps, { fetch: opts.fetch, deadline });
     if (!ids.ok) return fail(ids.error);
@@ -243,39 +311,48 @@ export async function scanRepo(token: string, repo: ScanTarget, deadline: number
     const known = knownFindings(open, opts.force === true);
     const adv = await advisories(idsToRead(deps, ids.ids, known), { fetch: opts.fetch, deadline });
     if (!adv.ok) return fail(adv.error);
-    found = findings(deps, ids.ids, adv.map, known);
+    found = findings(deps, ids.ids, adv.map, known, fileOf);
   }
-  // Dependabot alerts, when the token may read them; a 403/404 is a note, not a failure.
-  if (left() > 1_500) {
+  // Dependabot alerts (npm), when the token may read them; a 403/404 is a note, not a failure.
+  if (hasNpm && left() > 1_500) {
     const dep = await dependabotAlerts(token, repo.fullName, gh());
-    if (dep.ok && "alerts" in dep.data) found = mergeDependabot(found, dep.data.alerts, deps);
+    if (dep.ok && "alerts" in dep.data) found = mergeDependabot(found, dep.data.alerts, npmDeps, npmFile);
     else if (dep.ok) note = [note, "Dependabot alerts aren't readable with this token (optional: Dependabot alerts: Read)."].filter(Boolean).join(" ");
   }
 
-  const plan = planVulns(open, found, directNames(manifest));
-  note = [branchNote, oddNote, note].filter(Boolean).join(" ") || null;
+  const plan = planVulns(open.filter((o) => !kept.has(o.ecosystem ?? "npm")), found, directNames(manifest));
+  // The note is clipped at 300 characters: the unusable Root Directory first (review T1), then the other files' own
+  // notes ("approximate", "couldn't be read") before a branch name of any length can push them out.
+  note = [oddNote, ...otherNotes, branchNote, readNote, note].filter(Boolean).join(" ") || null;
+  const lockfilePath = npmLockfilePath ?? others[0]?.path ?? null;
   const at = new Date();
   await db().transaction(async (tx) => {
     if (plan.insert.length) {
       await tx.insert(dependencyVulns).values(plan.insert.map((v) => ({
-        repoId: repo.id, package: v.package, installedVersion: v.installedVersion, vulnId: v.vulnId, aliases: v.aliases, severity: v.severity,
-        fixedVersion: v.fixedVersion, summary: v.summary, direct: v.direct, dev: v.dev, source: v.source, firstSeenAt: at, lastSeenAt: at,
+        repoId: repo.id, ecosystem: v.ecosystem ?? "npm", file: v.file ?? null, package: v.package, installedVersion: v.installedVersion, vulnId: v.vulnId, aliases: v.aliases,
+        severity: v.severity, fixedVersion: v.fixedVersion, summary: v.summary, direct: v.direct, dev: v.dev, source: v.source, firstSeenAt: at, lastSeenAt: at,
       }))).onConflictDoNothing();
     }
     for (const u of plan.update) {
-      await tx.update(dependencyVulns).set({ severity: u.severity, fixedVersion: u.fixedVersion, summary: u.summary, aliases: u.aliases, dev: u.dev, direct: u.direct, lastSeenAt: at })
-        .where(eq(dependencyVulns.id, u.id));
+      await tx.update(dependencyVulns).set({
+        severity: u.severity, fixedVersion: u.fixedVersion, summary: u.summary, aliases: u.aliases, dev: u.dev, direct: u.direct, lastSeenAt: at,
+        ...(u.file !== undefined ? { file: u.file } : {}),
+      }).where(eq(dependencyVulns.id, u.id));
     }
     if (plan.resolve.length) await tx.update(dependencyVulns).set({ resolvedAt: at }).where(and(inArray(dependencyVulns.id, plan.resolve), isNull(dependencyVulns.resolvedAt)));
+    // 15 Dec 2026: the names package.json pins with "overrides", for the card's transitive fix (merged in, one key per repo).
+    const pins = { [repo.id]: manifestText?.ok && manifestText.data ? overrideNames(manifestText.data) : [] };
+    await tx.insert(settings).values({ key: OVERRIDE_PINS_KEY, value: pins })
+      .onConflictDoUpdate({ target: settings.key, set: { value: sql`${settings.value} || ${JSON.stringify(pins)}::jsonb`, updatedAt: at } });
     await tx.insert(dependencyScans).values({
-      repoId: repo.id, lockfilePath: lock?.path ?? (manifestFile ? manifestPath : null), lockfileSha: sha, packageCount: deps.length, scannedAt: at, queriedAt: at,
+      repoId: repo.id, lockfilePath, lockfileSha: sha, packageCount: deps.length, scannedAt: at, queriedAt: at,
       error: null, note: note ? clip(note, 300) : null, updatedAt: at,
     }).onConflictDoUpdate({
       target: dependencyScans.repoId,
-      set: { lockfilePath: lock?.path ?? (manifestFile ? manifestPath : null), lockfileSha: sha, packageCount: deps.length, scannedAt: at, queriedAt: at, error: null, note: note ? clip(note, 300) : null, updatedAt: at },
+      set: { lockfilePath, lockfileSha: sha, packageCount: deps.length, scannedAt: at, queriedAt: at, error: null, note: note ? clip(note, 300) : null, updatedAt: at },
     });
   });
-  return { status: "scanned", vulns: plan.insert.length + plan.update.length, packages: deps.length, note: kind === "package-json" ? note : null };
+  return { status: "scanned", vulns: plan.insert.length + plan.update.length, packages: deps.length, note: hasNpm && kind === "package-json" ? note : null };
 }
 
 // done: the repositories tried (scanned, unchanged or failed); listed: those the run would scan, in its order.
@@ -372,7 +449,7 @@ export async function depsSecurityStep(
 }
 
 // ---- the app page ----
-export type DepVulnView = Pick<OpenVuln, "package" | "installedVersion" | "vulnId" | "severity" | "fixedVersion" | "summary" | "aliases" | "dev" | "direct"> & { firstSeenAt: Date };
+export type DepVulnView = Pick<OpenVuln, "package" | "installedVersion" | "vulnId" | "severity" | "fixedVersion" | "summary" | "aliases" | "dev" | "direct" | "ecosystem"> & { firstSeenAt: Date };
 export type AppDepsView = {
   repo: { id: string; fullName: string } | null;
   scan: { scannedAt: Date | null; lockfilePath: string | null; packageCount: number; error: string | null; note: string | null } | null;
@@ -381,7 +458,7 @@ export type AppDepsView = {
   // Automatic security fixes: Watchbell's update PRs of the last 14 days and their watcher stage, newest first.
   prs?: { number: number; stage: string; stageText: string | null; fullName: string; openedAt: Date }[];
   // 1.8.8: Fix transitive packages in a PR (lib/data/deps-transitive.ts transitiveView; the app page adds it).
-  transitive?: { fixable: number; blocker: string | null; waiting: boolean; outcome: { at: Date; text: string; pr?: number } | null; progress?: TransitiveProgress | null; running?: boolean; openPr?: number | null };
+  transitive?: { fixable: number; majorOnly?: string[]; pinned?: string[]; blocker: string | null; waiting: boolean; outcome: { at: Date; text: string; pr?: number } | null; progress?: TransitiveProgress | null; running?: boolean; openPr?: number | null };
 };
 
 export async function appDepsView(appId: string): Promise<AppDepsView> {
@@ -396,7 +473,7 @@ export async function appDepsView(appId: string): Promise<AppDepsView> {
     db().select({
       package: dependencyVulns.package, installedVersion: dependencyVulns.installedVersion, vulnId: dependencyVulns.vulnId, severity: dependencyVulns.severity,
       fixedVersion: dependencyVulns.fixedVersion, summary: dependencyVulns.summary, aliases: dependencyVulns.aliases, dev: dependencyVulns.dev, direct: dependencyVulns.direct,
-      firstSeenAt: dependencyVulns.firstSeenAt,
+      firstSeenAt: dependencyVulns.firstSeenAt, ecosystem: dependencyVulns.ecosystem,
     }).from(dependencyVulns).where(and(eq(dependencyVulns.repoId, link.id), isNull(dependencyVulns.resolvedAt))).limit(MAX_OPEN),
     db().select({ id: accounts.id }).from(accounts).where(eq(accounts.provider, "github_write")).limit(1),
   ]);
@@ -449,8 +526,8 @@ export async function loadAppDeps(appIds: string[]): Promise<AppDeps[]> {
   return scanned.map((s) => ({ appId: s.appId, repoId: s.repoId, error: s.error, vulns: rows.filter((r) => r.repoId === s.repoId).map((r) => ({ package: r.package, installedVersion: r.installedVersion, fixedVersion: r.fixedVersion, severity: r.severity, summary: r.summary, dev: r.dev, direct: r.direct })) }));
 }
 
-// For the office's proposal rule: the apps whose open advisories have an upgrade the PR can make (a direct package with a
-// known fixed version) → their linked repository id.
+// For the office's proposal rule: the apps whose open advisories have an upgrade the PR can make (a direct npm package
+// with a known fixed version; 1.9: update PRs change package.json only) → their linked repository id.
 // Review T1 minor 1: `next` doesn't count for an app whose Next.js fix was already asked for (frameworkAsked: a pending or
 // done FrameworkVulnerable update-PR proposal, read by the office) or whose open Watchbell PR (the last 14 days, not
 // merged or closed) already updates next, so the owner isn't asked twice for the same package.
@@ -464,7 +541,7 @@ export async function fixableApps(appIds: string[], frameworkAsked: ReadonlySet<
   const rows = await db().select({
     repoId: dependencyVulns.repoId, package: dependencyVulns.package, installedVersion: dependencyVulns.installedVersion, fixedVersion: dependencyVulns.fixedVersion,
     vulnId: dependencyVulns.vulnId, aliases: dependencyVulns.aliases, severity: dependencyVulns.severity, direct: dependencyVulns.direct,
-  }).from(dependencyVulns).where(and(inArray(dependencyVulns.repoId, [...new Set(links.map((l) => l.repoId))]), isNull(dependencyVulns.resolvedAt), eq(dependencyVulns.direct, true), isNotNull(dependencyVulns.fixedVersion)))
+  }).from(dependencyVulns).where(and(inArray(dependencyVulns.repoId, [...new Set(links.map((l) => l.repoId))]), isNull(dependencyVulns.resolvedAt), eq(dependencyVulns.ecosystem, "npm"), eq(dependencyVulns.direct, true), isNotNull(dependencyVulns.fixedVersion)))
     .limit(MAX_OPEN);
   const nextPr = rows.some((r) => r.package === "next")
     ? new Set((await db().selectDistinct({ appId: dependencyPrs.appId }).from(dependencyPrs).where(and(

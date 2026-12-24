@@ -103,6 +103,13 @@ describe("DependenciesCard: Fix transitive packages in a PR (1.8.8)", () => {
     expect(blocked).toContain("Only package-lock.json can be fixed this way for now.");
     expect(blocked).not.toContain("[Fix transitive packages in a PR]");
     expect(as(t({ fixable: 0 }), true)).not.toContain("Fix transitive packages");
+    // 15 Dec 2026: a fix only on another major gets no button; the card says why and where to change it.
+    const major = as(t({ fixable: 0, majorOnly: ["minimatch"] }), true).replace(/&#x27;/g, "'").replace(/<!-- -->/g, "");
+    expect(major).not.toContain("Fix transitive packages");
+    expect(major).toContain("minimatch is fixed only in a new major version, which a lockfile update can't reach (the packages that use it keep their ranges). Update the package that depends on it, or its override in package.json.");
+    const pinned = as(t({ fixable: 0, pinned: ["minimatch"] }), true).replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/<!-- -->/g, "");
+    expect(pinned).not.toContain("Fix transitive packages");
+    expect(pinned).toContain('minimatch is pinned by "overrides" in package.json, so a lockfile update can\'t move it. Change the override there.');
   });
 
   it("shows the request waiting, and the last outcome", () => {
@@ -203,5 +210,35 @@ describe("DependenciesCard: transitive fix, 1.8.8 deferred minor M2 (1.8.10)", (
     const html = as({ devopsOff: true });
     expect(html).not.toContain("[Fix transitive packages in a PR]");
     expect(html).toContain("DevOps is off (Manage › Sections): turn it on to fix transitive packages.");
+  });
+});
+
+// Watchbell 1.9: other ecosystems are listed with their source and ecosystem; fix buttons stay npm-only.
+describe("DependenciesCard: other ecosystems (1.9)", () => {
+  const scanned = { scannedAt: now, lockfilePath: "package.json", packageCount: 3, error: null, note: null };
+  const guzzle = { package: "guzzlehttp/guzzle", installedVersion: "7.0.0", vulnId: "GHSA-guzz", severity: "high" as const, fixedVersion: "7.4.5", summary: "Guzzle leaks", aliases: [], dev: false, direct: true, firstSeenAt: now, ecosystem: "Packagist" as const };
+
+  it("a Packagist advisory shows OSV.dev · Packagist, no fix button, and names the later step", () => {
+    const html = render({ ...view(scanned), vulns: [guzzle] });
+    expect(html).toContain("guzzlehttp/guzzle");
+    expect(html).toContain("OSV.dev · Packagist");
+    expect(html).toContain("Fix PRs for Packagist come in a later step.");
+    expect(html).not.toContain("a fixed version");
+  });
+
+  it("npm rows keep their fix line and show no ecosystem chip; several ecosystems are named once", () => {
+    const next = { ...guzzle, package: "next", vulnId: "GHSA-next", ecosystem: "npm" as const };
+    const req = { ...guzzle, package: "requests", vulnId: "GHSA-req", ecosystem: "PyPI" as const };
+    const html = render({ ...view(scanned), vulns: [next, guzzle, req, { ...guzzle, vulnId: "GHSA-guzz-2" }] });
+    expect(html).toContain("1 direct package has a fixed version.");
+    expect(html).not.toContain("OSV.dev · npm");
+    expect(html).toContain("Fix PRs for Packagist and PyPI come in a later step.");
+  });
+
+  it("a pom.xml scan says approximate", () => {
+    const note = "The versions come from pom.xml (approximate: packages that come through other packages aren't known without running Maven).";
+    const html = render(view({ scannedAt: now, lockfilePath: "pom.xml", packageCount: 4, error: null, note }));
+    expect(html).toContain("approximate");
+    expect(html).toContain("versions come from pom.xml");
   });
 });

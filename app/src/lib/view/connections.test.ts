@@ -43,3 +43,12 @@ describe("Connections grid (1.2)", () => {
     expect(drawerFromQuery(undefined)).toBeNull();
   });
 });
+
+describe("Connections grid: the built-in account", () => {
+  it("connectionGrid leaves out the built-in account", () => {
+    const base = connectionGrid([{ provider: "neon", problem: null }]);
+    const withManual = connectionGrid([{ provider: "neon", problem: null }, { provider: "manual", problem: null }]);
+    expect(withManual).toEqual(base);
+    expect(withManual.flatMap((g) => g.tiles).some((t) => (t.provider as string) === "manual")).toBe(false);
+  });
+});

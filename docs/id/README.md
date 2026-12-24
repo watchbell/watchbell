@@ -18,6 +18,8 @@ Halaman-halaman ini menjelaskan cara memasangnya dan cara memakai setiap bagiann
 ## Memakai Watchbell
 
 - [Halaman](pages.md): setiap halaman di console dan apa yang ditampilkannya.
+- [Bahasa apa pun, host apa pun](any-language.md): aplikasi yang tidak di Vercel, ditambahkan lewat alamatnya, dengan
+  dependency advisory untuk PHP, Go, Python, Java, dan Rust serta deploy dari GitHub Actions.
 - [Notifikasi](notifications.md): Telegram, Discord, webhook, email lewat mail server sendiri, dan ringkasan email harian.
 - [Alertmanager](alertmanager.md): alert dari Prometheus Alertmanager masuk ke Watchbell, dengan notifikasi yang sama.
 - [Auto-actions](auto-actions.md): perbaikan yang diusulkan untuk alert yang aktif, auto-run yang aman, dan approval

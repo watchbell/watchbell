@@ -277,7 +277,9 @@ test("local addresses use the default port or one the same page sets", () => {
     const text = read(rel);
     const set = new Set([DEFAULT_PORT]);
     for (const m of text.matchAll(/(?:--port|-Port)\s+(\d+)|\bPORT\s*=\s*["']?(\d+)/g)) set.add(m[1] ?? m[2]);
-    // Another local server's OpenAI-compatible base URL (…:11434/v1) is not Watchbell's address.
+    // Another local server's OpenAI-compatible base URL (…:11434/v1) is not Watchbell's address, nor is Alertmanager's
+    // own (localhost:9093, its default port) on the page about it.
+    if (rel.endsWith("alertmanager.md")) set.add("9093");
     for (const m of text.matchAll(/\b(?:localhost|127\.0\.0\.1):(\d+)(?!\d|\/v1\b)/g)) if (!set.has(m[1])) wrong.push(`${rel}: ${m[0]}`);
   }
   assert.deepEqual(wrong, []);

@@ -60,21 +60,29 @@ says "no update for N days, may be stale".
 
 ## Hosting
 
-The menu groups Hosting under **Apps** (Applications, Deployments, Deploy an app), **Network** (Domains, DNS records)
+The menu groups Hosting under **Apps** (Applications, Add an app, Deployments, Deploy an app), **Network** (Domains, DNS records)
 and **Watch** (Uptime, Logs).
 
-**Deploy an app.** Pick what the app is written in (Next.js, a static site, Node.js, Python, PHP, Go, Java, .NET, Ruby
-or a Docker image), then where it should run: free hosts first, then free with a card, trials, paid plans, and guides
+**Deploy an app.** Pick what the app is written in (Next.js, a static site, Node.js, Python, PHP, Go, Java, Rust, .NET,
+Ruby or a Docker image), then where it should run: free hosts first, then free with a card, trials, paid plans, and guides
 for the big clouds. Each host shows its catch in one line (sleeps when idle, non-commercial only, card needed) and what
 Watchbell can do with it afterwards. The list is checked against the hosts' official pricing pages and dated on the
 page. Pick a repository (its GitHub language picks the tile) and the button opens the host's own new-project page;
 Watchbell deploys nothing itself and never puts your repository into the link (the hosts' "deploy" links copy it into
 a new repository). Vercel needs a connection first; a new Vercel project shows up under Sync on Connections after the
-next sync (daily, or Sync now), where you tick it to watch it (or turn on Watch new ones automatically). Any other host,
-Cloudflare included, can be watched through Uptime. Below it, **Where your apps run** lists your applications and
+next sync (daily, or Sync now), where you tick it to watch it (or turn on Watch new ones automatically). An app on any
+other host, Cloudflare included, is added afterwards with step 4, **When it's live, add it to Watchbell**, which opens
+Add an app with Runs on set (see [Any language, any host](any-language.md#deploy-an-app)). Below it, **Where your apps run** lists your applications and
 their state. Owner and operators; viewers don't see the page.
 
-**Applications.** Your Vercel projects that you chose to watch, with their database, domain and uptime. Open one for:
+**Add an app.** An app that isn't on Vercel, in any language and on any host, added by its address: name, a public
+https address, optionally the GitHub repository and folder it is built from, and where it runs. **Add and check now**
+adds a monitor on `/`, checks it, names the repository's language, scans its dependencies and adds the usual health
+path as a second monitor when it answers 200. Owner and operators; viewers don't see the page. See
+[Any language, any host](any-language.md).
+
+**Applications.** Your Vercel projects that you chose to watch, and the apps added by address (marked **added by
+URL**, with their language), with their database, domain and uptime. Open one for:
 
 - Details: status, response time, page views, 5xx responses, uptime, security advisories for its dependencies, and its
   GitHub repository and Actions status when GitHub is connected. The Security card shows the Next.js version the live
@@ -115,7 +123,9 @@ their state. Owner and operators; viewers don't see the page.
 - Actions for operators and owners: redeploy, roll back, check now. The row menu of the Applications list has Redeploy
   (the same confirm) and View logs (the app's Logs tab) too.
 
-**Deployments.** Recent deployments of the watched apps, read from the Vercel API. Vercel's free Hobby plan can only
+**Deployments.** Recent deployments of the watched apps, read from the Vercel API, and the runs of the deploy workflow
+of each app added by address, read from GitHub Actions (see
+[Deploy history](any-language.md#deploy-history-from-github-actions)). Vercel's free Hobby plan can only
 roll back to the previous production deployment. **Current** marks the deployment production serves, and Last deploy
 (Overview, Applications, the app page) shows that one, also after a promote or roll back to an older deployment; a
 newer production build that is still building or failed is shown there instead. Its time is when that build was made,
@@ -204,6 +214,10 @@ Under the sub-heading **Code**:
 
 **Repositories.** A read-only browser of the repositories your GitHub token can read: README, files, commits,
 branches, Actions runs and dependency advisories. Shows "GitHub isn't connected" until you add a GitHub token.
+
+**Dependencies.** The open dependency advisories of every watched app, from OSV.dev, for npm, Packagist, Go, PyPI,
+Maven and crates.io: a filter per ecosystem, a tile per ecosystem with its apps and open advisories, and a table whose
+rows open the app. Every role. See [The Dependencies page](any-language.md#the-dependencies-page).
 
 Under the sub-heading **Servers** (self-hosted only):
 

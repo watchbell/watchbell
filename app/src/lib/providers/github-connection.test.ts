@@ -12,6 +12,15 @@ describe("GitHub as a connection (stage 7, B7)", () => {
     expect(PROVIDER_INFO.github).toMatchObject({ name: "GitHub", credentialKind: "Fine-grained token", multiAccount: false, accessNote: "Metadata, Contents and Actions read" });
     expect(PROVIDER_INFO.github.needs.join(" ")).toMatch(/Metadata, Contents, Actions/);
   });
+  it("the PR-write token's text names the optional Actions permission for deploys and doesn't claim it never reads", () => {
+    const w = PROVIDER_INFO.github_write;
+    expect(w.accessNote).toMatch(/optional: Actions: Read and write, to start deploys from Watchbell/);
+    expect(w.note).toMatch(/Actions: Read and write/);
+    expect(w.note).toMatch(/start(s)? (an app's )?deploy/i);
+    expect(`${w.accessNote} ${w.note}`).not.toMatch(/never used to read/i);
+    expect(w.needs.join(" ")).toMatch(/Actions: Read and write/);
+    expect(w.needs.join(" ")).not.toMatch(/Nothing else \(/);
+  });
   it("accepts only fine-grained tokens", () => {
     expect(normalizeCredential("github", ` Bearer ${TOKEN} `)).toEqual({ ok: true, value: TOKEN });
     expect(normalizeCredential("github", "ghp" + "_0123456789abcdefghijklmnopqrstuvwxyz")).toEqual({ ok: false, error: "Use a fine-grained token (it starts with github_pat_). Classic tokens can't be limited to read-only." });

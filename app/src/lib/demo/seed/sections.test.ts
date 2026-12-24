@@ -244,9 +244,9 @@ describe("demo dataset: every console section has data", () => {
       resources: await a.select().from(resources), snapshots: await a.select().from(snapshots), alerts: await a.select().from(alerts),
       events: await a.select().from(events), logs: await a.select().from(storedLogs), proposals: await q(sql`select * from ops.action_proposals`),
     });
-    expect(all).not.toMatch(/vercel\.app|github\.com|supabase\.co|neon\.tech|https?:\/\/(?![a-z0-9-]+\.example\/)/);
+    expect(all).not.toMatch(/vercel\.app|github\.com|supabase\.co|neon\.tech|https?:\/\/(?![a-z0-9-]+\.example[/"])/);
     const hosts = [...all.matchAll(/\b((?:[a-z0-9-]+\.)+[a-z]{2,})\b/g)].map((m) => m[1]).filter((x) => !/^\d/.test(x));
-    const odd = hosts.filter((x) => !x.endsWith(".example") && !/\.(ts|tsx|js|json)$/.test(x) && !/^(gemini|workers-ai|pg)\b/.test(x));
+    const odd = hosts.filter((x) => !x.endsWith(".example") && !/\.(ts|tsx|js|json|yml)$/.test(x) && !/^(gemini|workers-ai|pg)\b/.test(x));
     expect([...new Set(odd)]).toEqual([]);
     expect((await a.select().from(accounts)).every((x) => x.credentialCiphertext === "demo" && x.credentialIv === "demo")).toBe(true);
     expect((await a.select().from(supabaseMetricsKeys)).every((x) => x.keyCiphertext === "demo")).toBe(true);

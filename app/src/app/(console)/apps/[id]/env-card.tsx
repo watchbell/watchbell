@@ -74,3 +74,15 @@ export function EnvCard({ appId }: { appId: string }) {
     </Card>
   );
 }
+
+// Watchbell 1.9 (spec §3, mockup app page): an app added by address has no Vercel project, so nothing here calls
+// Vercel. Reading its env needs its host's own API, a later step.
+export function EnvHostSyncCard({ host }: { host: string | null }) {
+  return (
+    <Card title="Environment" meta={<span className="rounded-[5px] bg-gray-soft px-[7px] py-[3px] font-mono text-[11.5px] font-medium leading-none text-ink-soft">needs host sync</span>}>
+      <p className="text-ink-soft">
+        Watchbell can&apos;t read env on {host ?? "this host"} yet. Comparing against <code className="font-mono text-[12.5px]">.env.example</code> needs the host&apos;s API (a later step).
+      </p>
+    </Card>
+  );
+}

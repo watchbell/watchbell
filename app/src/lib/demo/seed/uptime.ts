@@ -46,8 +46,8 @@ export async function seedUptime(ctx: SeedCtx, seeded: SeededApps): Promise<Seed
   const { db, seed, now } = ctx;
   const rng = rngFor(seed, "monitors");
   const plans: Plan[] = [];
-  for (const app of seeded.apps) {
-    const paths = rng.chance(0.6) ? ["/", "/api/health"] : ["/"];
+  for (const app of [...seeded.apps, ...seeded.manual]) {
+    const paths = app.paths ?? (rng.chance(0.6) ? ["/", "/api/health"] : ["/"]);
     for (const [i, path] of paths.entries()) {
       plans.push({
         id: stableId(seed, "monitor", app.name, path), appId: app.id, index: plans.length, url: `https://${app.host}${path}`, path,
@@ -63,7 +63,9 @@ export async function seedUptime(ctx: SeedCtx, seeded: SeededApps): Promise<Seed
   const series = plans.map((p) => madeUpSeries(seed, p));
 
   const outageRng = rngFor(seed, "outage");
-  const roots = plans.filter((p) => p.path === "/");
+  // The outage, the degraded monitor and the slow windows stay on the Vercel apps (the alerts and events tell their story).
+  const manual = new Set(seeded.manual.map((a) => a.id));
+  const roots = plans.filter((p) => p.path === "/" && !manual.has(p.appId));
   const hit = outageRng.pick(roots);
   const newest = outageRng.int(8 * 12, 20 * 12); // 8-20 h ago
   const length = outageRng.int(4, 7); // 20-35 min
@@ -77,13 +79,13 @@ export async function seedUptime(ctx: SeedCtx, seeded: SeededApps): Promise<Seed
     recoveredAt: new Date(atOf(hit, newest - 1)), failedChecks: length,
   };
 
-  const others = plans.filter((p) => p.appId !== hit.appId);
+  const others = plans.filter((p) => p.appId !== hit.appId && !manual.has(p.appId));
   const slow = others.length ? outageRng.pick(others) : null;
   if (slow) setCheck(series[slow.index], 0, { ok: false, status: 0, latency: -1 });
 
   // The slow windows: 2 and 5 days ago (plus 1-12 h), each on a monitor other than the outage's.
   const slowRng = rngFor(seed, "slow-windows");
-  const notHit = plans.filter((p) => p.id !== hit.id);
+  const notHit = plans.filter((p) => p.id !== hit.id && !manual.has(p.appId));
   const slowWindow = (p: Plan, daysAgo: number, minSlots: number, maxSlots: number): SlowWindow => {
     const s = series[p.index];
     const oldest = daysAgo * SLOTS_PER_DAY + slowRng.int(12, 144);

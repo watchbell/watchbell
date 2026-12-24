@@ -51,6 +51,10 @@ const ROW = {
 const RUN_ROW = { ...ROW, resourceId: actionProposals.resourceId, targetRef: actionProposals.targetRef, ruleKey: actionProposals.ruleKey, alertId: actionProposals.alertId };
 type RunRow = ProposalRow & { resourceId: string | null; targetRef: string | null; ruleKey?: string; alertId?: string | null };
 
+// Watchbell 1.9 (A): a run of an app's GitHub Actions deploy workflow is history; no Vercel redeploy or rollback can
+// act on it, so the proposal facts and the auto-rollback guard skip it.
+const notActionsRun = sql`${deployments.source} is distinct from ${"github-actions"}`;
+
 // ---- facts for the firing alerts (only what they need; nothing read when no alert needs it) ----
 export async function readProposalFacts(alerts: ProposalAlert[], now: Date, rollbackWindowMs?: number): Promise<ProposalFacts> {
   const need = factNeeds(alerts, now);
@@ -64,7 +68,7 @@ export async function readProposalFacts(alerts: ProposalAlert[], now: Date, roll
       : [],
     need.deployApps.length
       ? db().select({ app: deployments.resourceId, id: deployments.externalId, isCurrent: deployments.isCurrent, isPrevious: deployments.isPreviousProduction, readyAt: deployments.readyAt, createdAt: deployments.createdAtProvider })
-        .from(deployments).where(and(inArray(deployments.resourceId, need.deployApps), or(eq(deployments.isCurrent, true), eq(deployments.isPreviousProduction, true))))
+        .from(deployments).where(and(inArray(deployments.resourceId, need.deployApps), notActionsRun, or(eq(deployments.isCurrent, true), eq(deployments.isPreviousProduction, true))))
       : [],
     need.supabaseIds.length
       ? db().select({ id: resources.id, ref: resources.externalId }).from(resources)
@@ -498,9 +502,9 @@ export async function readRollbackContext(appIds: string[], now: Date): Promise<
     db().select({
       app: deployments.resourceId, id: deployments.externalId, sha: deployments.commitSha, state: deployments.state, isCurrent: deployments.isCurrent,
       isPrevious: deployments.isPreviousProduction, readyAt: deployments.readyAt, createdAt: deployments.createdAtProvider,
-    }).from(deployments).where(and(inArray(deployments.resourceId, appIds), or(eq(deployments.isCurrent, true), eq(deployments.isPreviousProduction, true)))),
+    }).from(deployments).where(and(inArray(deployments.resourceId, appIds), notActionsRun, or(eq(deployments.isCurrent, true), eq(deployments.isPreviousProduction, true)))),
     db().select({ app: deployments.resourceId, at: sql<Date | null>`max(${deployments.createdAtProvider})`.mapWith(deployments.createdAtProvider) })
-      .from(deployments).where(and(inArray(deployments.resourceId, appIds), eq(deployments.target, "production"), eq(deployments.state, "ready")))
+      .from(deployments).where(and(inArray(deployments.resourceId, appIds), notActionsRun, eq(deployments.target, "production"), eq(deployments.state, "ready")))
       .groupBy(deployments.resourceId),
     db().select({ app: events.resourceId }).from(events)
       .where(and(eq(events.type, "action"), inArray(events.resourceId, appIds), gte(events.at, since2h), sql`${events.message} ~ ${ROLLED_OR_PROMOTED}`)),

@@ -18,6 +18,8 @@ pages.
 ## Using Watchbell
 
 - [Pages](pages.md): every page in the console and what it shows.
+- [Any language, any host](any-language.md): apps that aren't on Vercel, added by their address, with dependency
+  advisories for PHP, Go, Python, Java and Rust and deploys from GitHub Actions.
 - [Notifications](notifications.md): Telegram, Discord, a webhook, email through your own mail server, and the
   daily email digest.
 - [Alertmanager](alertmanager.md): Prometheus Alertmanager's alerts in Watchbell, with the same notices as its own.

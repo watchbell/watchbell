@@ -9,11 +9,14 @@ import { PAGE_ROWS } from "@/lib/view/windows";
 export type DeployLite = {
   id: string; externalId: string; state: string; target: string | null; branch: string | null; commitSha: string | null; commitMessage: string | null;
   url: string | null; createdAt: Date; buildingAt: Date | null; readyAt: Date | null; isCurrent: boolean; isPreviousProduction: boolean;
+  // Watchbell 1.9: "github-actions" for a deploy run of an app added by address (externalId gha:…, url its run on
+  // GitHub), which no Vercel action may act on; Vercel's own value (git, cli…) or null otherwise.
+  source?: string | null;
 };
 
 export function toDeployLite(d: typeof deployments.$inferSelect): DeployLite {
   return {
-    id: d.id, externalId: d.externalId, state: d.state, target: d.target, branch: d.branch, commitSha: d.commitSha, commitMessage: d.commitMessage, url: d.url,
+    id: d.id, externalId: d.externalId, state: d.state, target: d.target, branch: d.branch, commitSha: d.commitSha, commitMessage: d.commitMessage, url: d.url, source: d.source,
     createdAt: d.createdAtProvider, buildingAt: d.buildingAt, readyAt: d.readyAt, isCurrent: d.isCurrent, isPreviousProduction: d.isPreviousProduction,
   };
 }

@@ -1,4 +1,4 @@
-import { asc, inArray } from "drizzle-orm";
+import { asc, inArray, ne } from "drizzle-orm";
 import { HoverLink as Link } from "@/components/hover-link";
 import { Banner, PageHeader } from "@/components/kit";
 import { NoAccess } from "@/components/no-access";
@@ -47,7 +47,7 @@ export default async function ConnectionsPage({ searchParams }: { searchParams?:
   // Only the kinds Sync stores: the domain rows stage 4 keeps under the Vercel account are not "monitored resources".
   // Both reads go out together (perf P4).
   const [accountRows, resourceRows] = await Promise.all([
-    db().select().from(accounts).orderBy(asc(accounts.createdAt)),
+    db().select().from(accounts).where(ne(accounts.provider, "manual")).orderBy(asc(accounts.createdAt)),
     db().select({ accountId: resources.accountId, kind: resources.kind, monitored: resources.monitored, firstSeenAt: resources.firstSeenAt, goneAt: resources.goneAt })
       .from(resources).where(inArray(resources.kind, Object.values(SYNC_KIND))),
   ]);

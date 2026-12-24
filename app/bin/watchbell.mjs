@@ -269,6 +269,17 @@ const defaultSiteUrl = (host, port) => {
   return h.includes(":") ? `http://[${h}]:${port}` : `http://${h}:${port}`;
 };
 
+// Kubernetes gives every pod <SERVICE>_PORT=tcp://<ip>:<port> for each Service in the namespace, so a Service named
+// watchbell sets WATCHBELL_PORT=tcp://... That is not a setting of the user's; it is ignored (and named, at start).
+const SERVICE_LINK = /^(tcp|udp|sctp):\/\//i;
+
+/** WATCHBELL_HOST / WATCHBELL_PORT / WATCHBELL_SITE_URL as the user set it, or null (unset, or a service link). */
+function ownAddress(env, key) {
+  const own = env[`WATCHBELL_${key}`];
+  if (!isSet(own) || (key !== "SITE_URL" && SERVICE_LINK.test(own.trim()))) return null;
+  return own.trim();
+}
+
 export function resolveContext(d) {
   const home = isSet(d.env.WATCHBELL_HOME) ? path.resolve(expandTilde(d.env.WATCHBELL_HOME.trim(), d.homedir)) : path.join(d.homedir, ".watchbell");
   const envFile = path.join(home, ".env");
@@ -284,8 +295,8 @@ export function resolveContext(d) {
   // PORT. HOST, PORT and SITE_URL come from the file; only WATCHBELL_HOST / WATCHBELL_PORT / WATCHBELL_SITE_URL override.
   const address = (key) => {
     if (isSet(d.cliAddress?.[key])) return d.cliAddress[key]; // --host / --port, for this run only
-    const own = d.env[`WATCHBELL_${key}`];
-    if (isSet(own)) return own.trim();
+    const own = ownAddress(d.env, key);
+    if (own !== null) return own;
     return isSet(fromFile[key]) ? fromFile[key].trim() : null;
   };
   const host = address("HOST") ?? "127.0.0.1";
@@ -514,12 +525,17 @@ function warnPortMismatch(ctx, d) {
   if (local && urlPort !== ctx.port) d.err(`warning: SITE_URL (${ctx.siteUrl}) names port ${urlPort}, but Watchbell listens on port ${ctx.port}. Change one of them in ${ctx.envFile}.`);
 }
 
-/** A generic HOST or PORT in the shell that differs from what Watchbell uses: say it is ignored and what overrides. */
+/** A generic HOST or PORT in the shell that differs from what Watchbell uses, or a WATCHBELL_HOST / WATCHBELL_PORT that is
+ *  a Kubernetes service link: say it is ignored and what overrides. */
 function noteIgnoredShellAddress(ctx, d) {
   for (const [key, used] of [["HOST", ctx.host], ["PORT", ctx.port]]) {
+    const link = d.env[`WATCHBELL_${key}`];
+    if (isSet(link) && ownAddress(d.env, key) === null) {
+      d.err(`note: WATCHBELL_${key}=${link.trim()} is ignored: it looks like a Kubernetes service link (a Service named watchbell). Watchbell uses ${key}=${used}. Set enableServiceLinks: false in the pod spec, or give the Service another name.`);
+    }
     const shell = d.env[key];
     if (!isSet(shell) || shell.trim() === used) continue;
-    const from = isSet(d.cliAddress?.[key]) ? `--${key.toLowerCase()}` : isSet(d.env[`WATCHBELL_${key}`]) ? `WATCHBELL_${key}` : ctx.envFile;
+    const from = isSet(d.cliAddress?.[key]) ? `--${key.toLowerCase()}` : ownAddress(d.env, key) !== null ? `WATCHBELL_${key}` : ctx.envFile;
     d.err(`note: ${key}=${shell.trim()} from your shell is ignored: Watchbell uses ${key}=${used} from ${from}. Set WATCHBELL_${key} to override it.`);
   }
 }

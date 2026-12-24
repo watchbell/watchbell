@@ -19,3 +19,28 @@ describe("envExampleNote", () => {
     expect(envExampleNote("unreadable")).toBe("The repository's .env.example couldn't be read.");
   });
 });
+
+// Watchbell 1.9 (spec §3): an app added by address has no Vercel project, so Environment says it needs host sync and
+// offers nothing that would call Vercel.
+describe("EnvHostSyncCard", () => {
+  it("says the host needs syncing and has no Check now", async () => {
+    const { createElement } = await import("react");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { envCheckAction } = await import("./env-actions");
+    const { EnvHostSyncCard } = await import("./env-card");
+    const html = renderToStaticMarkup(createElement(EnvHostSyncCard, { host: "Render" }));
+    expect(html).toContain("needs host sync");
+    expect(html).toContain("Watchbell can&#x27;t read env on Render yet.");
+    expect(html).not.toContain("Check now");
+    expect(html).not.toContain("<button");
+    expect(html).not.toContain("Vercel");
+    expect(envCheckAction).not.toHaveBeenCalled();
+  });
+
+  it("names no host when none is known", async () => {
+    const { createElement } = await import("react");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { EnvHostSyncCard } = await import("./env-card");
+    expect(renderToStaticMarkup(createElement(EnvHostSyncCard, { host: null }))).toContain("Watchbell can&#x27;t read env on this host yet.");
+  });
+});

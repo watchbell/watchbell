@@ -144,6 +144,52 @@ export async function latestRun(token: string, fullName: string, branch: string 
   };
 }
 
+// Watchbell 1.9 (A): the runs of an app's deploy workflow, newest first, and the repository's workflows (to pick it).
+export type GhRun = {
+  id: number; status: string; conclusion: string | null; event: string; head_branch: string; head_sha: string; display_title: string; html_url: string;
+  created_at: string; updated_at: string;
+};
+
+const workflowRunsSchema = z.object({
+  workflow_runs: z.array(z.object({
+    id: z.number(), status: z.string().nullish(), conclusion: z.string().nullish(), event: z.string().nullish(), head_branch: z.string().nullish(),
+    head_sha: z.string().nullish(), display_title: z.string().nullish(), html_url: z.string().nullish(), created_at: z.string().nullish(), updated_at: z.string().nullish(),
+  })),
+});
+
+// The API takes the workflow's file name (deploy.yml); meta.deployWorkflow keeps its path (.github/workflows/deploy.yml).
+// Also the guard of the dispatch (github-write.ts dispatchWorkflow, Watchbell 1.9 B).
+export const workflowFile = (file: string): string | null => {
+  const parts = file.split("/");
+  const base = parts[parts.length - 1];
+  return !parts.includes("..") && /^[A-Za-z0-9_.-]{1,100}\.ya?ml$/.test(base) ? base : null;
+};
+
+export async function workflowRuns(token: string, fullName: string, file: string, opts: FetchOpts = {}): Promise<Result<GhRun[]>> {
+  const base = workflowFile(file);
+  if (!isFullName(fullName) || !base) return { ok: false, kind: "format", error: "That isn't a repository or workflow file." };
+  const r = await gh(`/repos/${repoPath(fullName)}/actions/workflows/${encodeURIComponent(base)}/runs?per_page=20`, token, opts);
+  if (!r.ok) return r;
+  const p = workflowRunsSchema.safeParse(r.data);
+  if (!p.success) return fmt("the workflow's runs");
+  return {
+    ok: true,
+    data: p.data.workflow_runs.map((x) => ({
+      id: x.id, status: x.status ?? "queued", conclusion: x.conclusion ?? null, event: x.event ?? "", head_branch: x.head_branch ?? "", head_sha: x.head_sha ?? "",
+      display_title: x.display_title ?? "", html_url: x.html_url ?? "", created_at: x.created_at ?? "", updated_at: x.updated_at ?? x.created_at ?? "",
+    })),
+  };
+}
+
+export async function listWorkflows(token: string, fullName: string, opts: FetchOpts = {}): Promise<Result<{ path: string; name: string }[]>> {
+  if (!isFullName(fullName)) return { ok: false, kind: "format", error: "That isn't a repository name." };
+  const r = await gh(`/repos/${repoPath(fullName)}/actions/workflows?per_page=100`, token, opts);
+  if (!r.ok) return r;
+  const p = z.object({ workflows: z.array(z.object({ path: z.string(), name: z.string().nullish() })) }).safeParse(r.data);
+  if (!p.success) return fmt("the workflow list");
+  return { ok: true, data: p.data.workflows.map((w) => ({ path: w.path, name: w.name ?? "" })) };
+}
+
 // Stage 9 slice 3 (the office's Dev officer): the repository's file list at a ref and one file's text. GET only, like
 // everything here. A ref is a commit SHA or a branch name; anything else is refused before a URL is built.
 export const isGitRef = (v: string): boolean => /^[A-Za-z0-9._\/-]{1,200}$/.test(v) && !v.includes("..") && !v.startsWith("/") && !v.endsWith("/");

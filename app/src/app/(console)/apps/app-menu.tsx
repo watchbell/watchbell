@@ -12,19 +12,21 @@ import { pauseAppMonitors } from "../monitor-actions";
 import { redeployCurrentAction } from "../vercel-actions";
 import { useOnce } from "./use-once";
 
-type MenuApp = { id: string; name: string; siteUrl: string | null; paused: boolean; monitorCount: number };
+type MenuApp = { id: string; name: string; siteUrl: string | null; paused: boolean; monitorCount: number; byAddress?: boolean };
 
 // The app page's Logs tab (the page reads ?tab=).
 export const appLogsHref = (appId: string) => `/apps/${appId}?tab=logs`;
 
 // Applications → row kebab: Redeploy (the app page's confirm and action, on the current production deployment), Open
 // site (a link), View logs (the app page's Logs tab) and Pause monitors / Resume monitors, which only changes console
-// rows. As on the app page, an app without monitors has nothing to pause.
+// rows. As on the app page, an app without monitors has nothing to pause. Watchbell 1.9: an app added by address has no
+// Vercel project, so neither Redeploy nor Vercel's request logs.
 export function appMenuItems(app: MenuApp, h: { redeploy: () => void; viewLogs: () => void; togglePause: () => void }): MenuEntry[] {
+  const vercel = !app.byAddress;
   const items: MenuEntry[] = [
-    { label: "Redeploy", onSelect: h.redeploy },
+    ...(vercel ? [{ label: "Redeploy", onSelect: h.redeploy }] : []),
     ...(app.siteUrl ? [{ label: "Open site", href: app.siteUrl }] : []), // null in demo: the host is made up
-    { label: "View logs", onSelect: h.viewLogs },
+    ...(vercel ? [{ label: "View logs", onSelect: h.viewLogs }] : []),
   ];
   if (app.monitorCount > 0) items.push({ label: app.paused ? "Resume monitors" : "Pause monitors", onSelect: h.togglePause });
   return items;

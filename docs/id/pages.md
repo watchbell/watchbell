@@ -64,23 +64,30 @@ Insiden yang feed-nya tidak berubah lebih dari sehari ditandai "no update for N 
 
 ## Hosting
 
-Menu Hosting dikelompokkan ke **Apps** (Applications, Deployments, Deploy an app), **Network** (Domains, DNS
+Menu Hosting dikelompokkan ke **Apps** (Applications, Add an app, Deployments, Deploy an app), **Network** (Domains, DNS
 records), dan **Watch** (Uptime, Logs).
 
-**Deploy an app.** Pilih bahasa yang dipakai app (Next.js, situs statis, Node.js, Python, PHP, Go, Java, .NET, Ruby,
-atau image Docker), lalu tempat menjalankannya: host gratis lebih dulu, lalu gratis dengan kartu, trial, paket
+**Deploy an app.** Pilih bahasa yang dipakai app (Next.js, situs statis, Node.js, Python, PHP, Go, Java, Rust, .NET,
+Ruby, atau image Docker), lalu tempat menjalankannya: host gratis lebih dulu, lalu gratis dengan kartu, trial, paket
 berbayar, dan panduan untuk cloud besar. Setiap host menampilkan catatannya dalam satu baris (tidur saat idle, hanya
 non-komersial, perlu kartu) dan apa yang bisa Watchbell lakukan setelahnya. Daftarnya dicek terhadap halaman harga
 resmi tiap host dan tanggalnya tertulis di halaman. Pilih repository (bahasa GitHub-nya memilih tile) dan tombolnya
 membuka halaman project baru milik host itu sendiri; Watchbell tidak men-deploy apa pun dan tidak pernah memasukkan
 repository Anda ke link-nya (link "deploy" milik host menyalinnya menjadi repository baru). Vercel perlu dihubungkan
 dulu; project Vercel baru muncul di Sync pada halaman Connections setelah sync berikutnya (harian, atau Sync now), lalu
-centang untuk memantaunya (atau nyalakan Watch new ones automatically). Host lain, termasuk Cloudflare, bisa dipantau
-lewat Uptime. Di bawahnya, **Where your apps run** menampilkan aplikasi Anda beserta statusnya. Untuk owner dan operator;
+centang untuk memantaunya (atau nyalakan Watch new ones automatically). Aplikasi di host lain, termasuk Cloudflare,
+ditambahkan sesudahnya lewat langkah 4, **When it's live, add it to Watchbell**, yang membuka Add an app dengan Runs on
+yang sudah diisi (lihat [Bahasa apa pun, host apa pun](any-language.md#deploy-an-app)). Di bawahnya, **Where your apps run** menampilkan aplikasi Anda beserta statusnya. Untuk owner dan operator;
 viewer tidak melihat halaman ini.
 
-**Applications.** Project Vercel yang Anda pilih untuk dipantau, beserta database, domain, dan uptime-nya. Buka salah
-satunya untuk melihat:
+**Add an app.** Aplikasi yang tidak di Vercel, dalam bahasa apa pun dan di host apa pun, ditambahkan lewat alamatnya:
+nama, alamat https publik, opsional repository GitHub dan folder sumber build-nya, dan tempat aplikasinya berjalan.
+**Add and check now** menambahkan monitor di `/`, mengeceknya, menyebut bahasa repository, men-scan dependency-nya,
+dan menambahkan path health yang biasa sebagai monitor kedua kalau menjawab 200. Untuk owner dan operator; viewer tidak
+melihat halaman ini. Lihat [Bahasa apa pun, host apa pun](any-language.md).
+
+**Applications.** Project Vercel yang Anda pilih untuk dipantau, dan aplikasi yang ditambahkan lewat alamat (ditandai
+**added by URL**, beserta bahasanya), lengkap dengan database, domain, dan uptime-nya. Buka salah satunya untuk melihat:
 
 - Detail: status, response time, page view, response 5xx, uptime, security advisory untuk dependency-nya, serta
   repository GitHub dan status Actions-nya kalau GitHub sudah terhubung. Kartu Security menampilkan versi Next.js yang
@@ -124,7 +131,9 @@ satunya untuk melihat:
 - Aksi untuk operator dan owner: redeploy, roll back, check now. Menu baris di daftar Applications juga punya Redeploy
   (dengan konfirmasi yang sama) dan View logs (tab Logs aplikasi itu).
 
-**Deployments.** Deployment terbaru dari aplikasi yang dipantau, dibaca dari Vercel API. Paket gratis Hobby di Vercel
+**Deployments.** Deployment terbaru dari aplikasi yang dipantau, dibaca dari Vercel API, dan run deploy workflow dari
+setiap aplikasi yang ditambahkan lewat alamat, dibaca dari GitHub Actions (lihat
+[Riwayat deploy](any-language.md#riwayat-deploy-dari-github-actions)). Paket gratis Hobby di Vercel
 hanya bisa roll back ke deployment production sebelumnya. **Current** menandai deployment yang dilayani production,
 dan Last deploy (Overview, Applications, halaman aplikasi) menampilkan deployment itu, juga setelah promote atau roll
 back ke deployment yang lebih lama; build production yang lebih baru dan masih building atau gagal ditampilkan di sana
@@ -219,6 +228,11 @@ Di bawah sub-judul **Code**:
 
 **Repositories.** Browser read-only untuk repository yang bisa dibaca token GitHub Anda: README, file, commit, branch,
 run Actions, dan dependency advisory. Menampilkan "GitHub isn't connected" sampai Anda menambahkan token GitHub.
+
+**Dependencies.** Dependency advisory yang masih terbuka dari setiap aplikasi yang dipantau, dari OSV.dev, untuk npm,
+Packagist, Go, PyPI, Maven, dan crates.io: filter per ecosystem, satu tile per ecosystem dengan aplikasi dan advisory
+terbukanya, dan tabel yang barisnya membuka aplikasi. Untuk semua role. Lihat
+[Halaman Dependencies](any-language.md#halaman-dependencies).
 
 Di bawah sub-judul **Servers** (hanya self-hosted):
 

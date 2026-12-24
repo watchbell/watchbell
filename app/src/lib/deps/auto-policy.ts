@@ -98,7 +98,7 @@ export function effectiveDeps(deps: Dep[], manifest: Manifest | null): { deps: D
     if (!mine.length || mine.some((d) => compareVersions(d.version, min) >= 0)) continue;
     // Every copy in the lockfile is below what package.json asks for: the lockfile is behind.
     out = out.filter((d) => d.name !== name);
-    out.push({ name, version: min, dev: mine.every((d) => d.dev) && dev });
+    out.push({ name, version: min, dev: mine.every((d) => d.dev) && dev, ecosystem: "npm" });
     stale.push(name);
   }
   return { deps: out, stale };

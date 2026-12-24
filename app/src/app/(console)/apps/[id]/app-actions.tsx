@@ -18,9 +18,11 @@ export type DeployRef = { id: string; sha: string } | null;
 // App page → "Actions ▾" (mockup details.app): Redeploy the current production deployment, Roll back to the previous
 // one (stage 6, each confirmed, A3), Open site, Pause monitors and the owner's "Remove from console". The dialogs are
 // rendered here, outside the menu, so they survive the page's refresh.
-export function AppActions({ app, owner, current, previous, rolledBack = false }: {
+// `byAddress` (Watchbell 1.9): an app added by address has no Vercel project, so no Redeploy or Roll back, and it is
+// removed from its Details box (deleted with its monitors) rather than with Remove from console.
+export function AppActions({ app, owner, current, previous, rolledBack = false, byAddress = false }: {
   app: { id: string; name: string; siteUrl: string | null; paused: boolean; monitorCount: number }; owner: boolean; current: DeployRef; previous: DeployRef;
-  rolledBack?: boolean;
+  rolledBack?: boolean; byAddress?: boolean;
 }) {
   const [removeOpen, setRemoveOpen] = useState(false);
   const mask = useMask();
@@ -28,7 +30,7 @@ export function AppActions({ app, owner, current, previous, rolledBack = false }
   const once = useOnce();
   const provider = useProviderAction();
   const name = mask("app", app.name);
-  const items: MenuEntry[] = [
+  const items: MenuEntry[] = byAddress ? [...(app.siteUrl ? [{ label: "Open site", href: app.siteUrl }] : [])] : [
     // A9: while rolled back a redeploy would stay staged (the server refuses it); the banner's Promote is the way out.
     rolledBack ? { label: "Redeploy", disabled: "Promote one first" }
       : current
@@ -57,10 +59,10 @@ export function AppActions({ app, owner, current, previous, rolledBack = false }
       }))),
     });
   }
-  if (owner) items.push("---", { label: "Remove from console", danger: true, onSelect: () => setRemoveOpen(true) });
+  if (owner && !byAddress) items.push("---", { label: "Remove from console", danger: true, onSelect: () => setRemoveOpen(true) });
   return (
     <>
-      <RowMenu button items={items} />
+      {items.length > 0 && <RowMenu button items={items} />}
       {provider.dialog}
       {owner && (
         <ConfirmDialog

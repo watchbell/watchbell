@@ -1,5 +1,6 @@
 import { NoApps } from "@/components/empty-states";
-import { Card, PageHeader } from "@/components/kit";
+import { HoverLink as Link } from "@/components/hover-link";
+import { buttonClass, Card, PageHeader } from "@/components/kit";
 import { ListFilter } from "@/components/list-filter";
 import { AutoRefresh } from "@/components/live";
 import { RefreshButton } from "@/components/refresh-button";
@@ -30,8 +31,8 @@ export default async function AppsPage() {
       <PageHeader
         crumbs={[{ label: "Hosting" }, { label: "Applications" }]}
         title="Applications"
-        sub="Vercel projects with their database, domain, and uptime."
-        actions={act ? <RefreshButton /> : undefined}
+        sub="Every application Watchbell watches: synced from Vercel, or added by its address, whatever it's written in and wherever it runs."
+        actions={act ? <><Link href="/apps/add" className={buttonClass({ variant: "primary" })}>Add an app</Link><RefreshButton /></> : undefined}
       />
       {act && <MoveToWorkspace kind="resource" items={apps.map((a) => ({ id: a.id, name: a.name }))} workspaces={wsc.list} current={wsc.id} />}
       <UnsortedNote count={unsorted} />

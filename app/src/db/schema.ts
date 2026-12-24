@@ -8,7 +8,7 @@ import { STATES } from "@/lib/status";
 export const ops = pgSchema("ops");
 
 export const roleEnum = ops.enum("role", ROLES);
-export const providerEnum = ops.enum("provider", ["vercel", "supabase", "neon", "firebase", "cloudflare", "drive", "github", "github_write", "turso", "upstash"]);
+export const providerEnum = ops.enum("provider", ["vercel", "supabase", "neon", "firebase", "cloudflare", "drive", "github", "github_write", "turso", "upstash", "manual"]);
 export const accountStatusEnum = ops.enum("account_status", ["ok", "error"]);
 
 const stamps = {
@@ -570,11 +570,17 @@ export const dependencyScans = ops.table("dependency_scans", {
   ...stamps,
 });
 
+// 1.9: the package ecosystems the advisory scan knows (OSV names). Old rows are npm.
+export type Ecosystem = "npm" | "Packagist" | "Go" | "PyPI" | "Maven" | "crates.io";
+
 export const dependencyVulns = ops.table(
   "dependency_vulns",
   {
     id: uuid("id").primaryKey().defaultRandom(),
     repoId: uuid("repo_id").notNull().references(() => githubRepos.id, { onDelete: "cascade" }),
+    ecosystem: text("ecosystem").$type<Ecosystem>().notNull().default("npm"),
+    // The manifest or lockfile the package was read from (null on rows from before 1.9).
+    file: text("file"),
     package: text("package").notNull(),
     installedVersion: text("installed_version").notNull(),
     vulnId: text("vuln_id").notNull(),
@@ -590,7 +596,7 @@ export const dependencyVulns = ops.table(
     resolvedAt: timestamp("resolved_at", { withTimezone: true }),
   },
   (t) => [
-    uniqueIndex("dependency_vulns_open").on(t.repoId, t.package, t.installedVersion, t.vulnId).where(sql`resolved_at is null`),
+    uniqueIndex("dependency_vulns_open").on(t.repoId, t.ecosystem, t.package, t.installedVersion, t.vulnId).where(sql`resolved_at is null`),
     index("dependency_vulns_repo").on(t.repoId),
   ],
 );

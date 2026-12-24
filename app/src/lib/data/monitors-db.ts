@@ -460,6 +460,16 @@ export async function checkMonitorNow(id: string): Promise<Done> {
   const next = nextMonitorState(row.m.failStreak, r);
   const ev = monitorEvent({ resourceId: row.m.resourceId, path: pathOf(row.m.url), prev: row.m.state, next: next.state, code: r.statusCode, error: r.error, at: now });
   await recordEvents([ev]);
+  // Final review M6: going down (into err) or coming back from it asks for fresh status pictures, like the collector
+  // (lib/collector/run.ts); the owner is waiting on the button, so at most 5 s. Never fails the check.
+  if ((row.m.state === "err") !== (next.state === "err")) {
+    try {
+      const { extensions } = await import("@/lib/extensions");
+      await extensions.pictures?.kick("state", { deadline: Date.now() + 5_000 });
+    } catch {
+      // the picture waits for the hourly run
+    }
+  }
   return {
     ok: true, message: checkNowMessage(r), passed: r.ok,
     audit: { message: `Check now: ${hostPath(row.m.url)}`, resourceId: row.m.resourceId },

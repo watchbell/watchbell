@@ -1,20 +1,20 @@
 import "server-only";
 import { and, desc, eq, isNull, like, sql } from "drizzle-orm";
 import { db } from "@/db/client";
-import { appRepos, dependencyPrs, dependencyVulns, resources, settings } from "@/db/schema";
+import { appRepos, dependencyPrs, dependencyVulns, type Ecosystem, resources, settings } from "@/db/schema";
 import { ACTIONS_WAIT_MS, fixPayload } from "@/lib/deps/actions-lockfile";
 import { prDir } from "@/lib/deps/auto-policy";
 import { productionMismatch, scannedBranch } from "@/lib/deps/branch";
 import { inDir } from "@/lib/deps/root-dir";
 import { OPEN_STAGES, type PrStage, stageLine } from "@/lib/deps/pr-watch";
 import {
-  copiesOf, isTransitivePr, npmLockVersion, transitiveBranch, transitiveOutcome, transitivePrBody, transitiveTargets, transitiveTitle, type TransitiveVuln,
+  copiesOf, isTransitivePr, npmLockVersion, OVERRIDE_PINS_KEY, pinnedByOverrides, transitiveBranch, transitiveOutcome, transitivePrBody, transitiveTargets, transitiveTitle, type TransitiveVuln,
 } from "@/lib/deps/transitive";
 import { type OutcomeKind, type StepsPr, type TransitiveProgress, transitiveSteps } from "@/lib/deps/transitive-steps";
 import { DEPS_COPY } from "@/lib/copy/edition";
 import { pausedSections } from "./sections-db";
 import { isUuid } from "@/lib/ids";
-import { branchHead, createPull, deleteBranch, dispatchLockfileFix, lockfileAt, openWatchpostPulls, repoInfo } from "@/lib/providers/github-write";
+import { branchHead, createPull, deleteBranch, dispatchLockfileFix, lockfileAt, manifestAt, openWatchpostPulls, repoInfo } from "@/lib/providers/github-write";
 import type { FetchOpts } from "@/lib/providers/http";
 import { readActionsRepo } from "./actions-lockfile-db";
 import { loadPrTarget, NEED_WRITE_TOKEN, prBase, writeAccount } from "./deps-pr";
@@ -65,12 +65,12 @@ export async function readSetting<T>(key: string): Promise<Record<string, T>> {
   return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, T>) : {};
 }
 
-// The repository's open advisories, as the planning needs them.
+// The repository's open npm advisories, as the planning needs them (1.9: the fix updates package-lock.json only).
 export async function openTransitiveVulns(repoId: string): Promise<TransitiveVuln[]> {
   const rows = await db().select({
     package: dependencyVulns.package, installedVersion: dependencyVulns.installedVersion, fixedVersion: dependencyVulns.fixedVersion, vulnId: dependencyVulns.vulnId,
     severity: dependencyVulns.severity, dev: dependencyVulns.dev, direct: dependencyVulns.direct,
-  }).from(dependencyVulns).where(and(eq(dependencyVulns.repoId, repoId), isNull(dependencyVulns.resolvedAt)));
+  }).from(dependencyVulns).where(and(eq(dependencyVulns.repoId, repoId), isNull(dependencyVulns.resolvedAt), eq(dependencyVulns.ecosystem, "npm")));
   return rows;
 }
 
@@ -108,7 +108,9 @@ export async function requestTransitiveFix(appId: string, repoId: string, o: Fet
   if (waiting.some((p) => p && p.repoId === repoId && p.lockfile === lockfile)) {
     return no(`Another app of ${target.fullName} that uses ${lockfile} is already waiting for GitHub Actions. Ask again when it finishes.`);
   }
-  const { names, more } = transitiveTargets(await openTransitiveVulns(repoId));
+  const targets = transitiveTargets(await openTransitiveVulns(repoId));
+  let names = targets.names;
+  const { more } = targets;
   if (!names.length) return no("Nothing to fix: no transitive package has a fixed version for its open advisories.");
 
   const info = await repoInfo(acc.token, target.fullName, fetchOpts);
@@ -131,6 +133,17 @@ export async function requestTransitiveFix(appId: string, repoId: string, o: Fet
   if (!lock.data) return no(`There is no ${lockfile} on ${base}.`);
   const version = npmLockVersion(lock.data);
   if (version !== 2 && version !== 3) return no("Lockfile version 1: run npm install once with npm 7 or newer, then ask again.");
+  // 15 Dec 2026: a name pinned by "overrides" in the lockfile's package.json can't move (best effort: an unreadable
+  // package.json pins nothing, and the outcome still says what really changed).
+  const manifest = await manifestAt(acc.token, target.fullName, sha, fetchOpts, inDir(dirOf(lockfile), "package.json") ?? "package.json");
+  const pinned = manifest.ok && manifest.data ? pinnedByOverrides(manifest.data.text, names) : [];
+  if (pinned.length) {
+    names = names.filter((n) => !pinned.includes(n));
+    if (!names.length) {
+      const one = pinned.length === 1;
+      return no(`${pinned.join(", ")} ${one ? "is" : "are"} pinned by "overrides" in package.json, so a lockfile update can't move ${one ? "it" : "them"}. Change the override there.`);
+    }
+  }
   const open = await openWatchpostPulls(acc.token, target.fullName, fetchOpts);
   if (!open.ok) return no(open.error);
   // One Watchbell PR per folder; and (final review I3) any open transitive PR, or any PR at all when this app's lockfile
@@ -323,6 +336,10 @@ export async function settleTransitive(now: Date, deadline: number, d: SettleDep
 
 export type TransitiveView = {
   fixable: number; blocker: string | null; waiting: boolean; outcome: { at: Date; text: string; pr?: number } | null;
+  // 15 Dec 2026: transitive packages fixed only on another major: no PR can fix them, the card names them.
+  majorOnly: string[];
+  // …and those package.json pins with "overrides" (read at scan time): change the override instead.
+  pinned: string[];
   // 1.8.9: the steps of the newest run (null: nothing to show), and whether one is still moving (hides the button).
   progress: TransitiveProgress | null; running: boolean;
   // Deferred minor M2: the fix's PR while it is still open on GitHub after the watcher stopped (ready, failed, timed
@@ -336,7 +353,7 @@ const STILL_OPEN: readonly PrStage[] = ["ready-manual", "failed", "timeout"];
 
 // Pure: what the card shows for one app. The first blocker wins: the token, the actions repository, the lockfile kind.
 export function transitiveViewOf(o: {
-  appId: string; vulns: TransitiveVuln[]; lockfilePath: string | null; writeConnected: boolean; actionsRepo: string | null;
+  appId: string; vulns: TransitiveVuln[]; lockfilePath: string | null; writeConnected: boolean; actionsRepo: string | null; pinned?: string[];
   pending: Record<string, Pending>; outcomes: Record<string, Outcome>; pr: StepsPr | null; repoFullName: string; now: Date;
 }): TransitiveView {
   const blocker = !o.writeConnected ? NEED_WRITE_TOKEN : !o.actionsRepo ? NO_ACTIONS : !isPackageLock(o.lockfilePath) ? NPM_ONLY : null;
@@ -352,14 +369,22 @@ export function transitiveViewOf(o: {
     outcome: shown ? { at: at!, text: last.text, ...(last.pr ? { pr: last.pr } : {}), ...(last.kind ? { kind: last.kind } : {}) } : null,
     actionsRepo: o.actionsRepo, repoFullName: o.repoFullName, now: o.now,
   });
+  const targets = transitiveTargets(o.vulns, o.pinned ?? []);
+  const running = !!mine || (!!o.pr && OPEN_STAGES.includes(o.pr.stage));
+  const openPr = o.pr && STILL_OPEN.includes(o.pr.stage) ? o.pr.number : null;
+  // 15 Dec 2026: with no transitive advisory open, a finished run (nothing waiting, no PR still open) is history: its
+  // steps go, so a clean scan looks clean instead of showing yesterday's red step for a day.
+  const settled = !running && openPr === null && !o.vulns.some((v) => !v.direct);
   return {
-    fixable: transitiveTargets(o.vulns).names.length,
+    fixable: targets.names.length,
+    majorOnly: targets.majorOnly,
+    pinned: targets.pinned,
     blocker,
     waiting: !!mine,
     outcome: shown ? { at: at!, text: last.text, ...(last.pr ? { pr: last.pr } : {}) } : null,
-    progress,
-    running: !!mine || (!!o.pr && OPEN_STAGES.includes(o.pr.stage)),
-    openPr: o.pr && STILL_OPEN.includes(o.pr.stage) ? o.pr.number : null,
+    progress: settled ? null : progress,
+    running,
+    openPr,
   };
 }
 
@@ -382,14 +407,17 @@ export async function latestTransitivePr(repoId: string, appId: string): Promise
 }
 
 // Reads for transitiveViewOf: two settings, the actions repository and the newest transitive PR (the page already has
-// the scan and the vulns).
+// the scan and the vulns; 1.9: its npm ones count, absent ecosystem being npm).
 export async function transitiveView(
-  appId: string, v: { vulns: TransitiveVuln[]; lockfilePath: string | null; writeConnected: boolean; repo: { id: string; fullName: string } }, now = new Date(),
+  appId: string, v: { vulns: (TransitiveVuln & { ecosystem?: Ecosystem })[]; lockfilePath: string | null; writeConnected: boolean; repo: { id: string; fullName: string } }, now = new Date(),
 ): Promise<TransitiveView> {
-  const [pending, outcomes, actionsRepo, pr] = await Promise.all([
-    readSetting<Pending>(PENDING_KEY), readSetting<Outcome>(OUTCOME_KEY), readActionsRepo(), latestTransitivePr(v.repo.id, appId),
+  const [pending, outcomes, actionsRepo, pr, pins] = await Promise.all([
+    readSetting<Pending>(PENDING_KEY), readSetting<Outcome>(OUTCOME_KEY), readActionsRepo(), latestTransitivePr(v.repo.id, appId), readSetting<unknown>(OVERRIDE_PINS_KEY),
   ]);
-  return transitiveViewOf({ appId, vulns: v.vulns, lockfilePath: v.lockfilePath, writeConnected: v.writeConnected, actionsRepo, pending, outcomes, pr, repoFullName: v.repo.fullName, now });
+  const mine = pins[v.repo.id];
+  const pinned = Array.isArray(mine) ? mine.filter((n): n is string => typeof n === "string") : [];
+  const vulns = v.vulns.filter((x) => (x.ecosystem ?? "npm") === "npm");
+  return transitiveViewOf({ appId, vulns, lockfilePath: v.lockfilePath, writeConnected: v.writeConnected, actionsRepo, pinned, pending, outcomes, pr, repoFullName: v.repo.fullName, now });
 }
 
 // The app's linked repository (the card's button names only the app).

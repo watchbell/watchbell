@@ -25,6 +25,7 @@ import { AFTER_DEPLOY_SETTING, type AfterDeploy, type DeployMark, deployToMark, 
 import { type DeploymentState, getDeployment, listDeployments, listProjects, listTeams, type VercelDeployment, type VercelFailure } from "@/lib/providers/vercel";
 import type { State } from "@/lib/status";
 import { currentToFetch, deploymentChanged, missesAfter, pathOf, pickFlags, skippedIds } from "./deploy-sync";
+import { taskActionsDeploys } from "./actions-deploys";
 import { appsWithPausedDatabase, type Ctx, taskFirebase, taskFirebaseUsage, taskNeon, taskSupabase, taskSupabaseUsage } from "./db-tasks";
 import { taskExtraDbs } from "./extra-db-tasks";
 import { checkUrl, mapLimit } from "./http-check";
@@ -103,6 +104,17 @@ export async function taskChecks(now: Date, deadline: number, errors: string[], 
   await saveEvents(written.map(({ m, app, r }) => monitorEvent({
     resourceId: app.id, path: pathOf(m.url), prev: m.state, next: nextMonitorState(m.failStreak, r).state, code: r.statusCode, error: r.error, at: now,
   })));
+  // Status picture (9 Dec 2026): a monitor that went down (into err) or came back from it gets a fresh picture from
+  // the actions repository's workflow (the private registry's pictures slot, rate-limited there, within this run's
+  // deadline). A single failed check (ok → warn) doesn't ask. Never fails the checks.
+  if (written.some(({ m, r }) => (m.state === "err") !== (nextMonitorState(m.failStreak, r).state === "err"))) {
+    try {
+      const { extensions } = await import("@/lib/extensions");
+      await extensions.pictures?.kick("state", { deadline });
+    } catch {
+      // the picture waits for the hourly run
+    }
+  }
   return written.length;
 }
 
@@ -494,7 +506,14 @@ export async function runCollector(trigger: Trigger): Promise<RunSummary> {
         checkCount += await taskHeartbeats(now, heartbeatMaintenance(windows, now), force);
       }
       if (task === "checks") checkCount += await taskChecks(new Date(), workDeadline, errors, force, windows);
-      if (task === "vercel") await taskVercel(new Date(), workDeadline, errors, parseAfterDeploy(afterDeploy));
+      if (task === "vercel") {
+        try {
+          await taskVercel(new Date(), workDeadline, errors, parseAfterDeploy(afterDeploy));
+        } finally {
+          // Watchbell 1.9 (A): deploy history of the apps added by address, from GitHub Actions. Never throws.
+          await taskActionsDeploys(new Date(), workDeadline, errors, parseAfterDeploy(afterDeploy));
+        }
+      }
       const dbTask = DB_TASKS[task];
       if (dbTask) await dbTask({ now: new Date(), deadline: workDeadline, errors, protectOnly: protectOnly(task, paused) });
       if (task === "cloudflare") await taskCloudflare(new Date(), workDeadline, errors);

@@ -23,6 +23,9 @@ import { requirePageMember } from "@/lib/auth";
 import { extensions } from "@/lib/extensions";
 import { listRecommendations } from "@/lib/data/advisor-db";
 import { getApp } from "@/lib/data/apps-db";
+import { byAddressView } from "@/lib/data/manual-apps-db";
+import { listRepoItems } from "@/lib/data/repos-db";
+import { RUNS_ON } from "@/lib/apps/runs-on";
 import { aliasBook, databaseOptions, listDomains } from "@/lib/data/cached";
 import { listDeployments } from "@/lib/data/deployments-db";
 import { appMetrics, productionDeploys } from "@/lib/data/metrics-db";
@@ -55,13 +58,15 @@ import { vercelLogsUrl } from "@/lib/view/logs";
 import { outboundLinks } from "@/lib/demo/links";
 import { isVulnerable, securityNote } from "@/lib/view/security";
 import { BAR_DAYS, lastDays, UPTIME_DAYS, uptimeBars, uptimePct } from "@/lib/view/uptime";
-import { DbCell } from "../app-table";
+import { AddedByUrlChip, DbCell, LanguageTag } from "../app-table";
 import { DEPLOY_HEAD, deploymentRows } from "../../deployments/deployment-rows";
 import { LogViewer } from "../../logs/log-viewer";
 import { AppActions, type DeployRef, PromoteStaged } from "./app-actions";
 import { DependenciesCard } from "./deps-card";
 import { BuildFilesCard } from "./buildfiles-card";
-import { EnvCard } from "./env-card";
+import { EnvCard, EnvHostSyncCard } from "./env-card";
+import { ByAddressBox } from "./by-address-box";
+import { ActionsDeploysCard } from "./by-address-deploys";
 import { PullRequestsCard } from "./pr-card";
 import { LinkDialog } from "./link-dialog";
 import { ConfirmRepo, RefreshActionsButton, RepoDialog } from "./repo-dialog";
@@ -107,6 +112,13 @@ export default async function AppPage({ params, searchParams }: { params: Promis
     currentWorkspace(), // 1.8: the app's workspace, named next to the title
   ]);
   if (!app) notFound();
+  // Watchbell 1.9: an app added by address has no Vercel project. Its Details box (and, for Operators, the repositories
+  // its Edit offers) are read only for such an app; nothing on its page calls Vercel.
+  const byAddress = app.byAddress;
+  const [addressView, repoList] = byAddress
+    ? await Promise.all([byAddressView(app.id).catch(() => null), act ? listRepoItems().catch(() => null) : Promise.resolve(null)])
+    : [null, null];
+  const repoChoices = (repoList?.items ?? []).filter((r) => !r.archived).map((r) => ({ id: r.id, fullName: r.fullName }));
   // 1.8.8: the owner's "Fix transitive packages in a PR" line on the Dependencies card (two settings reads; 1.8.9: and
   // the newest transitive PR for its steps).
   const deps = depsView?.repo && member.role === "owner"
@@ -120,12 +132,12 @@ export default async function AppPage({ params, searchParams }: { params: Promis
   const recs = stored && stored.map((r) => hideRec(r, book));
   // Demo: no link out to Vercel, the live site or the repository (they are made up), so no Open in and no Open site.
   const links = outboundLinks();
-  const logsUrl = member.role === "viewer" || !links ? null : vercelLogsUrl(app.teamSlug, app.name);
+  const logsUrl = member.role === "viewer" || !links || byAddress ? null : vercelLogsUrl(app.teamSlug, app.name);
   const s = appStatus(app);
   // "Why": where the problem is and what to do, for a Degraded or Down app. The database is shown by its alias.
   const problems = problemsOf({ ...app, database: app.database ? { id: app.database.id, kind: app.database.kind, name: dbAlias(book, app.database.id) } : null }, now);
   // 5c slots (R2: owner only): "Ask AI" in the Why dialog and the agents' AI notes for this app.
-  const { WhyAiSlot: WhyAi, AiNotesSlot: AiNotes, DevNotesSlot: DevNotes } = extensions;
+  const { WhyAiSlot: WhyAi, AiNotesSlot: AiNotes, DevNotesSlot: DevNotes, StatusPictureSlot: Picture } = extensions;
   const whyAi = member.role === "owner" && WhyAi ? <WhyAi appId={app.id} /> : null;
   const aiNotes = member.role === "owner" && AiNotes ? <AiNotes appId={app.id} /> : null;
   const paused = app.monitors.length > 0 && app.monitors.every((m) => m.ownerPaused);
@@ -133,7 +145,8 @@ export default async function AppPage({ params, searchParams }: { params: Promis
   // P2: "Open in" lists only what is known; every role sees it because it only links.
   // Stage 6: what Redeploy, Roll back and the rolled-back banner's Promote act on (A9: a READY production deployment
   // newer than the current one means the app was rolled back and new pushes don't go live).
-  const targets = appDeployTargets(deploys);
+  // A GitHub Actions run is no Vercel deployment: an app added by address has nothing to redeploy, roll back or promote.
+  const targets = appDeployTargets(byAddress ? [] : deploys);
   const refOf = (id: string | null): DeployRef => {
     const d = id ? deploys.find((x) => x.externalId === id) : undefined;
     return d ? { id: d.externalId, sha: shortSha(d.commitSha).replace("—", "") } : null;
@@ -153,9 +166,13 @@ export default async function AppPage({ params, searchParams }: { params: Promis
       <AutoRefresh at={now.getTime()} />
       <PageHeader
         crumbs={[{ label: "Applications", href: "/apps" }, { label: app.name }]}
-        badge={<><ResourceBadge kind="app" /><WorkspaceChip name={wsChoice.list.length > 1 ? (wsChoice.list.find((w) => w.id === app.workspaceId)?.name ?? null) : null} /></>}
+        badge={<>
+          <ResourceBadge kind="app" /><WorkspaceChip name={wsChoice.list.length > 1 ? (wsChoice.list.find((w) => w.id === app.workspaceId)?.name ?? null) : null} />
+          {/* 1.9 (mockup app page): the language with its dot, the "added by URL" chip and where it runs */}
+          {byAddress && <><LanguageTag lang={app.language} framework={app.framework} /><AddedByUrlChip />{app.host && <span className="text-[12.5px] font-normal text-ink-soft">{app.host}</span>}</>}
+        </>}
         title={app.name}
-        actions={<><WhyStatus state={s.state} label={s.label} problems={problems} nowMs={now.getTime()} aiSlot={whyAi} />{openIn.length > 0 && <RowMenu button label="Open in" items={openIn.map((x) => (x === "---" ? x : { label: x.label, href: x.href }))} />}{act && <AppActions app={{ id: app.id, name: app.name, siteUrl, paused, monitorCount: app.monitors.length }} owner={member.role === "owner"} current={refOf(targets.currentId)} previous={refOf(targets.previousId)} rolledBack={staged !== null} />}</>}
+        actions={<><WhyStatus state={s.state} label={s.label} problems={problems} nowMs={now.getTime()} aiSlot={whyAi} />{openIn.length > 0 && <RowMenu button label="Open in" items={openIn.map((x) => (x === "---" ? x : { label: x.label, href: x.href }))} />}{act && <AppActions app={{ id: app.id, name: app.name, siteUrl, paused, monitorCount: app.monitors.length }} owner={member.role === "owner"} current={refOf(targets.currentId)} previous={refOf(targets.previousId)} rolledBack={staged !== null} byAddress={byAddress} />}</>}
       />
       {staged && (
         <div className="mb-4">
@@ -172,26 +189,30 @@ export default async function AppPage({ params, searchParams }: { params: Promis
 
         <TabsContent value="details">
           <div className="grid grid-cols-1 gap-4 min-[1001px]:grid-cols-2">
-            <Card title="Details" meta={<Src kind="api" />}>
-              <dl className={KV}>
-                <dt>Name</dt><dd><Masked kind="app" real={app.name} /></dd>
-                <dt>Domains</dt>
-                <dd><DomainsCell data={app.domainLines} link={links} /></dd>
-                <dt>Framework</dt><dd>{app.framework ?? "—"}</dd>
-                <dt>Function region</dt><dd className={cn(mono, !app.functionRegions.length && "text-ink-faint")}>{app.functionRegions.join(", ") || "—"}</dd>
-                <dt>Production branch</dt><dd className={mono}>{app.productionBranch ?? "—"}</dd>
-                {/* Watchbell 1.2.2 (D15): what the live production deployment was really built from */}
-                {builtFrom && <>
-                  <dt>Production built from</dt>
-                  <dd>
-                    <span className={mono}>{builtFrom.text}</span>
-                    {builtFrom.warning && <span className="ml-2 rounded border border-warn-icon/40 bg-warn-soft px-1.5 py-px text-[11.5px] text-warn" title={builtFrom.warning}>Update PRs need your approval</span>}
-                  </dd>
-                </>}
-                <dt>Repository</dt><dd className={cn(mono, !app.repo && "text-ink-faint")}>{app.repo ? <Masked kind="repo" real={app.repo} /> : "—"}</dd>
-                <dt>Created</dt><dd>{app.createdAt ? longDate(app.createdAt) : "—"}</dd>
-              </dl>
-            </Card>
+            {byAddress && addressView ? (
+              <ByAddressBox app={{ id: app.id, name: app.name }} view={addressView} repos={repoChoices} hosts={RUNS_ON} canEdit={act && !app.gone} owner={member.role === "owner"} />
+            ) : (
+              <Card title="Details" meta={<Src kind="api" />}>
+                <dl className={KV}>
+                  <dt>Name</dt><dd><Masked kind="app" real={app.name} /></dd>
+                  <dt>Domains</dt>
+                  <dd><DomainsCell data={app.domainLines} link={links} /></dd>
+                  <dt>Framework</dt><dd>{app.framework ?? "—"}</dd>
+                  <dt>Function region</dt><dd className={cn(mono, !app.functionRegions.length && "text-ink-faint")}>{app.functionRegions.join(", ") || "—"}</dd>
+                  <dt>Production branch</dt><dd className={mono}>{app.productionBranch ?? "—"}</dd>
+                  {/* Watchbell 1.2.2 (D15): what the live production deployment was really built from */}
+                  {builtFrom && <>
+                    <dt>Production built from</dt>
+                    <dd>
+                      <span className={mono}>{builtFrom.text}</span>
+                      {builtFrom.warning && <span className="ml-2 rounded border border-warn-icon/40 bg-warn-soft px-1.5 py-px text-[11.5px] text-warn" title={builtFrom.warning}>Update PRs need your approval</span>}
+                    </dd>
+                  </>}
+                  <dt>Repository</dt><dd className={cn(mono, !app.repo && "text-ink-faint")}>{app.repo ? <Masked kind="repo" real={app.repo} /> : "—"}</dd>
+                  <dt>Created</dt><dd>{app.createdAt ? longDate(app.createdAt) : "—"}</dd>
+                </dl>
+              </Card>
+            )}
             <Card title="Status">
               <dl className={KV}>
                 <dt>Status</dt><dd><WhyStatus state={s.state} label={s.label} problems={problems} nowMs={now.getTime()} aiSlot={whyAi} /></dd>
@@ -223,6 +244,8 @@ export default async function AppPage({ params, searchParams }: { params: Promis
                   ))}
                 </dd>
               </dl>
+              {/* Status picture (private edition, owner only): the runner's screenshot of the live site */}
+              {member.role === "owner" && Picture && <Picture appId={app.id} />}
             </Card>
           </div>
           <div className="mt-4">
@@ -233,7 +256,11 @@ export default async function AppPage({ params, searchParams }: { params: Promis
               <DependenciesCard app={{ id: app.id, name: app.name }} view={deps} canAct={act && !app.gone} owner={member.role === "owner"} now={now} devopsOff={offSections.has("devops")} />
             </div>
           )}
-          {act && !app.gone && (
+          {byAddress && !app.gone ? (
+            <div className="mt-4">
+              <EnvHostSyncCard host={app.host} />
+            </div>
+          ) : act && !app.gone && (
             <div className="mt-4">
               <EnvCard appId={app.id} />
             </div>
@@ -302,15 +329,25 @@ export default async function AppPage({ params, searchParams }: { params: Promis
         </TabsContent>
 
         <TabsContent value="deployments" keepMounted>
-          <Card flush>
-            {/* listDeployments has no 30-day window, so an empty list means no deployment at all, which the wording covers. */}
-            {deploys.length === 0 ? <NoDeployments /> : <PlainTable head={DEPLOY_HEAD} rows={deploymentRows(deploys, { canAct: act, explain: member.role === "owner" && !!extensions.explainBuild, now })} />}
-          </Card>
+          {byAddress ? (
+            // Ruling (Task 9): the Deploy panel reads deployState from the browser once this tab is shown.
+            <ActionsDeploysCard appId={app.id} rows={deploys} workflow={addressView?.workflow ?? null} hasRepo={!!addressView?.repo} canAct={act && !app.gone} now={now} />
+          ) : (
+            <Card flush>
+              {/* listDeployments has no 30-day window, so an empty list means no deployment at all, which the wording covers. */}
+              {deploys.length === 0 ? <NoDeployments /> : <PlainTable head={DEPLOY_HEAD} rows={deploymentRows(deploys, { canAct: act, explain: member.role === "owner" && !!extensions.explainBuild, now })} />}
+            </Card>
+          )}
         </TabsContent>
 
         {member.role !== "viewer" && (
           <TabsContent value="logs">
-            <Card flush><LogViewer mode="live" apps={[]} appId={app.id} initial={[]} vercelUrl={logsUrl} /></Card>
+            {byAddress ? (
+              // No Vercel request logs for an app added by address; nothing here calls Vercel.
+              <Card><p className="text-ink-soft">Request logs need host sync for {app.host ?? "this host"} (a later step). Response time and 5xx come from Watchbell&apos;s own checks, on Metrics.</p></Card>
+            ) : (
+              <Card flush><LogViewer mode="live" apps={[]} appId={app.id} initial={[]} vercelUrl={logsUrl} /></Card>
+            )}
           </TabsContent>
         )}
       </Tabs>

@@ -43,6 +43,9 @@ export type AppSummary = {
   pageViews: PageViewsView | null;
   // Why the pageviews task can never read this app (not in a connected Vercel account, no production deployment); null when it can.
   pageViewsNote: string | null;
+  // Watchbell 1.9: added by its address (the built-in "manual" account), not synced from Vercel; its language (from
+  // the repository, null when none was told) and where it runs, as the owner picked it.
+  byAddress: boolean; language: string | null; host: string | null;
 };
 
 const str = (v: unknown) => (typeof v === "string" && v ? v : null);
@@ -51,7 +54,7 @@ const str = (v: unknown) => (typeof v === "string" && v ? v : null);
 // the latest production deployment, 30-day uptime, 24 h response and the Next.js security row. At most 200 apps and 200 monitors (R8).
 // 1.8: `ws` = the workspace shown (null = every workspace); one app by id (its page) ignores it.
 export async function listApps(now: Date, onlyId?: string, ws: string | null = null): Promise<AppSummary[]> {
-  const apps = await db().select({ r: resources, s: snapshots, sec: appSecurity, accStatus: accounts.status }).from(resources)
+  const apps = await db().select({ r: resources, s: snapshots, sec: appSecurity, accStatus: accounts.status, accProvider: accounts.provider }).from(resources)
     .leftJoin(accounts, eq(accounts.id, resources.accountId))
     .leftJoin(snapshots, eq(snapshots.resourceId, resources.id))
     .leftJoin(appSecurity, eq(appSecurity.resourceId, resources.id))
@@ -90,7 +93,7 @@ export async function listApps(now: Date, onlyId?: string, ws: string | null = n
   // U5 / review I1: one read of the maintenance windows (at most 20 rows), so every page built on listApps (Overview,
   // Applications, the app page, Topology) shows a monitor inside a window as Uptime does.
   const windows = mons.length ? await listRawWindows() : [];
-  return apps.map(({ r, s, sec, accStatus }) => {
+  return apps.map(({ r, s, sec, accStatus, accProvider }) => {
     const own = mons.filter((m) => m.appId === r.id).map((m) => ({ ...m, maintUntil: activeFor(windows, { monitorId: m.id, appId: m.appId }, now)?.end ?? null, move: moves.get(m.id) ?? null }));
     const created = str(r.meta.createdAt);
     const dep = latest.find((d) => d.resourceId === r.id);
@@ -110,6 +113,7 @@ export async function listApps(now: Date, onlyId?: string, ws: string | null = n
       security: sec ? toSecurityRow(sec) : null,
       database: dbs.get(r.id) ?? null, dbPaused: s?.data.dbPaused === true, pageViews: pageViewsOf(s?.data),
       pageViewsNote: pageViewsUnavailable({ gone: r.goneAt !== null, teamId: str(r.meta.teamId), accountOk: accStatus === "ok", hasProductionDeploy: dep !== undefined }),
+      ...(accProvider === "manual" ? { byAddress: true, language: str(r.meta.language), host: str(r.meta.host) } : { byAddress: false, language: null, host: null }),
     };
   });
 }

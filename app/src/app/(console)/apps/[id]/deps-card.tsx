@@ -23,6 +23,8 @@ import { TransitiveProgressView } from "./transitive-progress";
 // token may read it). The page only reads ops.dependency_*; the daily job and Scan now write them. A fix is proposed in
 // the office ("Open package update PR") and needs the owner's approval and the GitHub PR-write token, or runs by itself
 // with "Automatic security fixes"; Watchbell's update PRs show their stage here ("PR #N: waiting for preview" …).
+// 1.9: other ecosystems (Packagist, Go, PyPI, Maven, crates.io) are listed with their source; fixes stay npm-only, and
+// the card names the later step for the others.
 
 const KV = "grid grid-cols-[170px_minmax(0,1fr)] gap-x-4 gap-y-2.5 max-[720px]:grid-cols-1 max-[720px]:gap-y-1 [&_dd]:min-w-0 [&_dd]:[overflow-wrap:anywhere] [&_dt]:text-ink-soft";
 const mono = "font-mono text-[12.5px]";
@@ -36,7 +38,9 @@ export function DependenciesCard({ app, view, canAct, owner, now, devopsOff = fa
   // row instead of swelling the production count.
   const prodVulns = vulns.filter((v) => !v.dev);
   const devVulns = vulns.filter((v) => v.dev);
-  const fixable = upgradesFor(vulns).length;
+  const npmVulns = vulns.filter((v) => (v.ecosystem ?? "npm") === "npm");
+  const fixable = upgradesFor(npmVulns).length;
+  const otherEcos = [...new Set(vulns.map((v) => v.ecosystem ?? "npm").filter((e) => e !== "npm"))];
   return (
     <Card title="Dependencies" meta={<><Src kind="api">OSV.dev</Src>{canAct && repo && !devopsOff && <DepsScanButton appId={app.id} appName={app.name} />}</>} flush>
       <div className="px-[18px] pb-4 pt-2">
@@ -85,7 +89,8 @@ export function DependenciesCard({ app, view, canAct, owner, now, devopsOff = fa
                 {owner && !view.writeConnected && <> It needs the <Link href="/connections?provider=github_write">GitHub (PR write)</Link> token.</>}
               </p>
             )}
-            {owner && view.transitive && (view.transitive.fixable > 0 || view.transitive.progress) && <TransitiveFix appId={app.id} t={view.transitive} now={now} canAct={canAct} devopsOff={devopsOff} />}
+            {otherEcos.length > 0 && <p className="mt-2 text-[12.5px] text-ink-faint">Fix PRs for {otherEcos.length < 2 ? otherEcos[0] : `${otherEcos.slice(0, -1).join(", ")} and ${otherEcos[otherEcos.length - 1]}`} come in a later step.</p>}
+            {owner && view.transitive && (view.transitive.fixable > 0 || view.transitive.progress || !!view.transitive.majorOnly?.length || !!view.transitive.pinned?.length) && <TransitiveFix appId={app.id} t={view.transitive} now={now} canAct={canAct} devopsOff={devopsOff} />}
           </>
         )}
       </div>
@@ -94,15 +99,19 @@ export function DependenciesCard({ app, view, canAct, owner, now, devopsOff = fa
           head={["Package", "Version", "Severity", "Advisory"]}
           rows={vulns.map((v) => {
             const cve = cveOf(v.aliases);
+            const eco = v.ecosystem ?? "npm";
+            // npm rows read as before; another ecosystem names its source and ecosystem. Only package.json says what is
+            // direct, so "transitive" is npm's word.
+            const sub = [eco === "npm" ? null : `OSV.dev · ${eco}`, eco === "npm" && !v.direct ? "transitive" : null, v.dev ? "dev only, local" : null].filter(Boolean);
             return {
-              key: `${v.package}@${v.installedVersion}|${v.vulnId}`,
+              key: `${eco}:${v.package}@${v.installedVersion}|${v.vulnId}`,
               state: UPPER[v.severity],
               text: [v.package, v.vulnId, cve, v.summary].filter(Boolean).join(" "),
               row: (
                 <tr className={rowClass}>
                   <td className={td}>
                     <span className={mono}>{v.package}</span>
-                    {(v.dev || !v.direct) && <div className="mt-0.5 text-xs text-ink-faint">{[v.direct ? null : "transitive", v.dev ? "dev only, local" : null].filter(Boolean).join(" · ")}</div>}
+                    {sub.length > 0 && <div className="mt-0.5 text-xs text-ink-faint">{sub.join(" · ")}</div>}
                   </td>
                   <td className={cn(td, mono, "whitespace-nowrap")}>
                     {v.installedVersion} {v.fixedVersion ? <>→ {v.fixedVersion}</> : <span className="font-sans text-ink-faint">· no fix yet</span>}
@@ -141,6 +150,9 @@ function TransitiveFix({ appId, t, now, canAct, devopsOff }: { appId: string; t:
   return (
     <div className="mt-3 flex flex-col gap-2 text-[12.5px]">
       {t.fixable > 0 && <p className="text-ink-soft">{t.fixable} transitive package{t.fixable === 1 ? " has" : "s have"} a fixed version: one pull request can update them in the lockfile only.</p>}
+      {/* 15 Dec 2026: fixed only on another major: `npm update` keeps the parents' ranges, so no button for these. */}
+      {!!t.pinned?.length && <p className="text-ink-faint">{t.pinned.join(", ")} {t.pinned.length === 1 ? "is" : "are"} pinned by &quot;overrides&quot; in package.json, so a lockfile update can&apos;t move {t.pinned.length === 1 ? "it" : "them"}. Change the override there.</p>}
+      {!!t.majorOnly?.length && <p className="text-ink-faint">{t.majorOnly.join(", ")} {t.majorOnly.length === 1 ? "is" : "are"} fixed only in a new major version, which a lockfile update can&apos;t reach (the packages that use {t.majorOnly.length === 1 ? "it" : "them"} keep their ranges). Update the package that depends on {t.majorOnly.length === 1 ? "it" : "them"}, or its override in package.json.</p>}
       {progress && <TransitiveProgressView p={progress} />}
       {!progress && t.waiting && <p className="text-ink-soft">Waiting for GitHub Actions to update the lockfile… the pull request opens in a few minutes.</p>}
       {!progress && !t.waiting && t.outcome && <p className="text-ink-faint">{t.outcome.text} · {ago(t.outcome.at, now)}</p>}

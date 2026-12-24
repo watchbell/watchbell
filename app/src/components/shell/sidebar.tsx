@@ -9,6 +9,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { Fragment, type Ref, useState } from "react";
 import type { ClientExtension } from "@/lib/extensions";
 import { activeKey, visibleNav } from "@/lib/nav";
+import { navTag, RELEASED } from "@/lib/nav-tags";
 import type { Role } from "@/lib/roles";
 import type { SectionId } from "@/lib/sections";
 import { cn } from "@/lib/utils";
@@ -18,11 +19,14 @@ import { NAV_ICONS } from "./nav-icons";
 // Watchbell 1.2: one collapsible group per section that is on (`sections`, from the (console) layout; every section
 // when it is missing), each page listed once; a sub-heading (DevOps › Automation) above the items that carry one.
 export function Sidebar({
-  role, ext, sections, selfhost = false, version = null, brand = { name: "Watchbell", hasLogo: false }, workspace, collector, alerts, mobileOpen, onNavigate, navRef,
-}: { role: Role; ext: ClientExtension; sections?: SectionId[]; selfhost?: boolean; version?: ConsoleVersion | null; brand?: { name: string; hasLogo: boolean; logoVersion?: string | null }; workspace?: { list: { id: string; name: string }[]; current: string | null }; collector: { lastRunAt: string | null; now: number; demo?: boolean; staleMs?: number }; alerts: number | null; mobileOpen: boolean; onNavigate: () => void; navRef?: Ref<HTMLElement> }) {
+  role, ext, sections, selfhost = false, version = null, brand = { name: "Watchbell", hasLogo: false }, workspace, collector, alerts, mobileOpen, onNavigate, navRef, released = RELEASED,
+}: { role: Role; ext: ClientExtension; sections?: SectionId[]; selfhost?: boolean; version?: ConsoleVersion | null; brand?: { name: string; hasLogo: boolean; logoVersion?: string | null }; workspace?: { list: { id: string; name: string }[]; current: string | null }; collector: { lastRunAt: string | null; now: number; demo?: boolean; staleMs?: number }; alerts: number | null; mobileOpen: boolean; onNavigate: () => void; navRef?: Ref<HTMLElement>; released?: Record<string, string> }) {
   // The search too, for the one item whose href has a query (Status page: /settings?tab=status-page). The console is
   // rendered per request (its layout reads cookies), so this never forces a client-side bailout of a prerender.
   const active = activeKey(usePathname(), ext, useSearchParams());
+  // `now` comes from the layout (the server's clock, the same one the collector status uses), so the tags decided on the
+  // server and on the client agree and nothing mismatches on hydration.
+  const today = new Date(collector.now);
   const [closed, setClosed] = useState<Record<string, boolean>>({});
 
   return (
@@ -60,6 +64,7 @@ export function Sidebar({
                   {g.items.map((item, i) => {
                     const Icon = NAV_ICONS[item.icon];
                     const on = item.key === active;
+                    const tag = navTag(item, today, released);
                     const heading = item.sub && item.sub !== g.items[i - 1]?.sub ? item.sub : null;
                     return (
                       <Fragment key={item.key}>
@@ -76,6 +81,7 @@ export function Sidebar({
                           >
                             <Icon size={17} className={on ? "text-nav-active-text" : "text-ink-faint"} />
                             {item.label}
+                            {tag && <span className={cn("ml-auto rounded-full px-1.5 py-[3px] font-mono text-[10px] font-semibold leading-none tracking-[0.02em]", tag === "new" ? "bg-yellow text-on-brand" : "border border-teal/40 bg-teal-soft text-teal")}>{tag === "new" ? "NEW" : "UPDATED"}<span className="sr-only"> ({tag})</span></span>}
                             {item.key === "alerts" && alerts !== null && alerts > 0 && <span className="ml-auto rounded-[10px] bg-err-soft px-1.5 font-mono text-[11px] font-medium text-err">{alerts}<span className="sr-only"> firing</span></span>}
                           </Link>
                         </li>

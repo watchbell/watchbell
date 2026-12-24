@@ -16,9 +16,50 @@ export type TransitiveVuln = {
 export const TRANSITIVE_MAX = FIX_MAX_NAMES;
 
 // The names to update: transitive advisories with a fixed version, valid npm names, once each, sorted, at most 50.
-export function transitiveTargets(vulns: TransitiveVuln[]): { names: string[]; more: number } {
-  const all = [...new Set(vulns.filter((v) => !v.direct && v.fixedVersion && isPackageName(v.package)).map((v) => v.package))].sort();
-  return { names: all.slice(0, TRANSITIVE_MAX), more: Math.max(0, all.length - TRANSITIVE_MAX) };
+// 15 Dec 2026: only a fix on the installed version's release line counts (`npm update` keeps every parent's range, so
+// minimatch 10.2.3 → 11.0.8 never comes from a lockfile-only PR); `majorOnly` names the packages left out for that.
+// 15 Dec 2026 (later): `pinned` are the names the package.json pins with "overrides" (read at scan time); npm keeps an
+// override, so those are said (`pinned`), never offered, whatever line their fix is on.
+export function transitiveTargets(vulns: TransitiveVuln[], pinned: readonly string[] = []): { names: string[]; more: number; majorOnly: string[]; pinned: string[] } {
+  const candidates = vulns.filter((v) => !v.direct && v.fixedVersion && isPackageName(v.package));
+  const free = candidates.filter((v) => !pinned.includes(v.package));
+  const all = [...new Set(free.filter((v) => sameLine(v.installedVersion, v.fixedVersion!)).map((v) => v.package))].sort();
+  const majorOnly = [...new Set(free.map((v) => v.package))].filter((n) => !all.includes(n)).sort();
+  const held = [...new Set(candidates.map((v) => v.package))].filter((n) => pinned.includes(n)).sort();
+  return { names: all.slice(0, TRANSITIVE_MAX), more: Math.max(0, all.length - TRANSITIVE_MAX), majorOnly, pinned: held };
+}
+
+// The setting the scan writes: { [repoId]: the names its package.json pins with "overrides" }.
+export const OVERRIDE_PINS_KEY = "deps.overridePins";
+
+// 15 Dec 2026: which of `names` the package.json pins with "overrides" (npm keeps an override, so a lockfile update
+// can't move that package). Keys may be "name" or "name@range", at the top level or nested under a parent; "." is the
+// parent's own version. Unreadable JSON pins nothing.
+export function pinnedByOverrides(manifestText: string, names: readonly string[]): string[] {
+  return overrideNames(manifestText).filter((n) => names.includes(n));
+}
+
+// Every name the package.json pins with "overrides", sorted.
+export function overrideNames(manifestText: string): string[] {
+  let j: unknown;
+  try {
+    j = JSON.parse(manifestText);
+  } catch {
+    return [];
+  }
+  const found = new Set<string>();
+  const walk = (o: unknown) => {
+    if (typeof o !== "object" || o === null || Array.isArray(o)) return;
+    for (const [k, val] of Object.entries(o)) {
+      if (k !== ".") {
+        const at = k.indexOf("@", 1);
+        found.add(at > 0 ? k.slice(0, at) : k);
+      }
+      walk(val);
+    }
+  };
+  if (typeof j === "object" && j !== null) walk((j as Record<string, unknown>).overrides);
+  return [...found].sort();
 }
 
 // The base sha is part of the name, so a branch left behind never blocks a later request on a newer base.

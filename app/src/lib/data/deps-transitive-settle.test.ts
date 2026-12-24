@@ -103,7 +103,11 @@ describe("transitiveViewOf (1.8.8: the card's line)", () => {
   const v = (o: Record<string, unknown> = {}) => ({ package: "minimatch", installedVersion: "11.0.4", fixedVersion: "11.0.7", vulnId: "GHSA-cf2h", severity: "high" as const, dev: false, direct: false, ...o });
   const base = { appId: APP, vulns: [v(), v({ package: "glob" }), v({ package: "next", direct: true })], lockfilePath: "package-lock.json", writeConnected: true, actionsRepo: "acme/actions", pending: {}, outcomes: {}, pr: null, repoFullName: "acme/acme-notes", now };
   it("counts the fixable names and says what blocks the button, first blocker first", () => {
-    expect(transitiveViewOf(base)).toEqual({ fixable: 2, blocker: null, waiting: false, outcome: null, progress: null, running: false, openPr: null });
+    expect(transitiveViewOf(base)).toEqual({ fixable: 2, majorOnly: [], pinned: [], blocker: null, waiting: false, outcome: null, progress: null, running: false, openPr: null });
+    // 15 Dec 2026: a name pinned by "overrides" (read at scan time) gets no button; the card says to change it there.
+    expect(transitiveViewOf({ ...base, vulns: [v()], pinned: ["minimatch"] })).toMatchObject({ fixable: 0, pinned: ["minimatch"] });
+    // 15 Dec 2026: a fix only on another major isn't offered (no button), and the card says which.
+    expect(transitiveViewOf({ ...base, vulns: [v({ installedVersion: "10.2.3", fixedVersion: "11.0.8" })] })).toMatchObject({ fixable: 0, majorOnly: ["minimatch"] });
     expect(transitiveViewOf({ ...base, writeConnected: false, actionsRepo: null }).blocker).toMatch(/^A GitHub PR-write token is needed/);
     expect(transitiveViewOf({ ...base, actionsRepo: null }).blocker).toBe(`Fixing transitive packages needs GitHub Actions: set the actions repository in ${DEPS_COPY.lockfileSettings}.`);
     expect(transitiveViewOf({ ...base, lockfilePath: "pnpm-lock.yaml" }).blocker).toBe("Only package-lock.json can be fixed this way for now.");
@@ -181,10 +185,20 @@ describe("transitiveViewOf progress (1.8.9)", () => {
     expect(r.running).toBe(false);
     expect(r.progress?.state).toBe("ready");
   });
+  const open = { package: "minimatch", installedVersion: "11.0.8", fixedVersion: "11.0.10", vulnId: "GHSA-3924", severity: "low" as const, dev: true, direct: false };
+  const noPush = { [APP]: { at: ago(5), kind: "no-push" as const, text: "GitHub Actions didn't push a change" } };
   it("an outcome with its kind stops on its step", () => {
-    const t = transitiveViewOf({ ...base, outcomes: { [APP]: { at: ago(5), kind: "no-push" as const, text: "GitHub Actions didn't push a change" } } });
+    const t = transitiveViewOf({ ...base, vulns: [open], outcomes: noPush });
     expect(t.progress?.steps[1].state).toBe("failed");
     expect(t.running).toBe(false);
+  });
+  // 15 Dec 2026: the owner fixed minimatch by hand; the scan was clean, yet the card still showed the old red run until
+  // a day had passed. Once no transitive advisory is open, a finished run's steps go; a moving run or an open PR stays.
+  it("once no transitive advisory is open, a finished run's steps go (a clean scan looks clean)", () => {
+    expect(transitiveViewOf({ ...base, outcomes: noPush }).progress).toBeNull();
+    expect(transitiveViewOf({ ...base, vulns: [{ ...open, direct: true }], outcomes: noPush }).progress).toBeNull();
+    expect(transitiveViewOf({ ...base, pending: { [KEY]: entry() } }).progress?.state).toBe("running");
+    expect(transitiveViewOf({ ...base, pr: row("ready-manual") }).progress?.state).toBe("ready");
   });
 });
 

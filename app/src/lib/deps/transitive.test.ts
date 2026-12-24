@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { prDir } from "./auto-policy";
 import {
-  copiesOf, isTransitivePr, npmLockVersion, transitiveBranch, transitiveOutcome, transitivePrBody, transitiveTargets, transitiveTitle,
+  copiesOf, isTransitivePr, npmLockVersion, overrideNames, pinnedByOverrides, transitiveBranch, transitiveOutcome, transitivePrBody, transitiveTargets, transitiveTitle,
   type TransitiveVuln,
 } from "./transitive";
 
@@ -15,10 +15,41 @@ const lock = (pkgs: Record<string, string>) =>
 describe("transitive fix planning (1.8.8)", () => {
   it("targets transitive rows with a fix, valid names only, sorted, at most 50", () => {
     expect(transitiveTargets([v("minimatch", "11.0.4", "11.0.7"), v("next", "16.0.0", "16.4.6", { direct: true }), v("glob", "14.0.3", "14.0.6"), v("ws", "8.0.0", null), v("JSONStream", "1.3.1", "1.3.5"), v("bad name", "1.0.0", "1.0.1")]))
-      .toEqual({ names: ["JSONStream", "glob", "minimatch"], more: 0 });
+      .toEqual({ names: ["JSONStream", "glob", "minimatch"], more: 0, majorOnly: [], pinned: [] });
     const many = Array.from({ length: 60 }, (_, i) => v(`p${String(i).padStart(2, "0")}`, "1.0.0", "1.0.1"));
     expect(transitiveTargets(many)).toMatchObject({ more: 10 });
     expect(transitiveTargets(many).names).toHaveLength(50);
+  });
+
+  // 15 Dec 2026 (owner's dashboard-portfolio: minimatch 10.2.3, fixed only in 11.0.8): `npm update` keeps every parent's
+  // range, so a fix on another release line can't come from a lockfile-only PR. Those names are said, not offered.
+  it("leaves out a package whose fix is only on another major (0.x: minor), and names it", () => {
+    expect(transitiveTargets([v("minimatch", "10.2.3", "11.0.8", { dev: true }), v("glob", "14.0.3", "14.0.6"), v("tiny", "0.3.1", "0.4.0")]))
+      .toEqual({ names: ["glob"], more: 0, majorOnly: ["minimatch", "tiny"], pinned: [] });
+    // One advisory on its own line is enough to offer it; then it isn't in majorOnly.
+    expect(transitiveTargets([v("minimatch", "10.2.3", "11.0.8", { vulnId: "a" }), v("minimatch", "10.2.3", "10.2.5", { vulnId: "b" })]))
+      .toEqual({ names: ["minimatch"], more: 0, majorOnly: [], pinned: [] });
+  });
+
+  // 15 Dec 2026 (dashboard-portfolio after PR #5): minimatch 11.0.8 → 11.0.10 is on the same line, but package.json pins
+  // it with "overrides", so the card offered a button whose request was then refused. A pinned name is said, not offered.
+  it("leaves out names pinned by overrides and names them (before the major-line rule)", () => {
+    expect(transitiveTargets([v("minimatch", "11.0.8", "11.0.10"), v("glob", "14.0.3", "14.0.6"), v("brace-expansion", "4.0.0", "5.0.1")], ["minimatch", "brace-expansion"]))
+      .toEqual({ names: ["glob"], more: 0, majorOnly: [], pinned: ["brace-expansion", "minimatch"] });
+  });
+
+  it("lists every name package.json pins with overrides", () => {
+    expect(overrideNames(JSON.stringify({ overrides: { minimatch: "11.0.13", eslint: { glob: "1.0.0", ".": "9.0.0" }, "@scope/x@^1": "2.0.0" } })))
+      .toEqual(["@scope/x", "eslint", "glob", "minimatch"]);
+    expect(overrideNames(JSON.stringify({ name: "a" }))).toEqual([]);
+    expect(overrideNames("{not json")).toEqual([]);
+  });
+
+  it("reads which of the names package.json pins with overrides (top level, nested, name@range keys)", () => {
+    const pkg = JSON.stringify({ overrides: { minimatch: "10.2.3", eslint: { glob: "1.0.0", ".": "9.0.0" }, "@scope/x@^1": "2.0.0", other: "1.0.0" } });
+    expect(pinnedByOverrides(pkg, ["minimatch", "glob", "@scope/x", "ws"])).toEqual(["@scope/x", "glob", "minimatch"]);
+    expect(pinnedByOverrides(JSON.stringify({ name: "a" }), ["minimatch"])).toEqual([]);
+    expect(pinnedByOverrides("{not json", ["minimatch"])).toEqual([]);
   });
 
   it("names the branch from the folder, the base sha and the names", () => {

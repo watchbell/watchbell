@@ -55,6 +55,7 @@ async function dump(db: Drizzle) {
 
 let a: Drizzle;
 let seedMs = 0;
+const vercelApps = () => a.select().from(resources).where(sql`kind = 'app' and meta ? 'teamId'`);
 
 beforeAll(async () => {
   a = await fresh();
@@ -97,15 +98,15 @@ describe("seedDemoDb: apps, deployments and uptime", () => {
     const isExample = (host: string) => /^[a-z0-9-]+\.example$/.test(host);
     for (const m of await a.select().from(monitors)) expect(isExample(new URL(m.url).host), m.url).toBe(true);
     for (const d of await a.select().from(deployments)) {
-      expect(isExample(d.url!), d.url!).toBe(true);
-      expect(d.url).toMatch(/-git-[a-z0-9-]+-[a-z0-9]{9}\.example$/);
+      expect(isExample(new URL(d.url!.includes("://") ? d.url! : `https://${d.url}`).host), d.url!).toBe(true);
+      if (d.source === "git") expect(d.url).toMatch(/^[a-z0-9-]+-git-[a-z0-9-]+-[a-z0-9]{9}\.example$/);
     }
-    for (const r of await a.select().from(resources).where(sql`kind = 'app'`)) expect(r.meta.repo).toBe(`example-org/${r.name}`);
-    expect(JSON.stringify(await dump(a))).not.toMatch(/vercel\.app|github\.com|https?:\/\/(?![a-z0-9-]+\.example\/)/);
+    for (const r of await vercelApps()) expect(r.meta.repo).toBe(`example-org/${r.name}`);
+    expect(JSON.stringify(await dump(a))).not.toMatch(/vercel\.app|github\.com|https?:\/\/(?![a-z0-9-]+\.example[/"])/);
   });
 
   it("has 5-8 watched apps, each with 1-2 HTTP monitors and 7 days of 5-minute checks", async () => {
-    const apps = await a.select().from(resources).where(sql`kind = 'app'`);
+    const apps = await vercelApps(); // the apps added by address have their own test (apps.test.ts)
     expect(apps.length).toBeGreaterThanOrEqual(5);
     expect(apps.length).toBeLessThanOrEqual(8);
     expect(apps.every((r) => r.monitored && r.goneAt === null)).toBe(true);
@@ -181,8 +182,8 @@ describe("seedDemoDb: apps, deployments and uptime", () => {
   });
 
   it("has recent deployments: exactly one failed, one building, a current and a previous production per app", async () => {
-    const deps = await a.select().from(deployments);
-    const apps = await a.select().from(resources).where(sql`kind = 'app'`);
+    const deps = (await a.select().from(deployments)).filter((d) => d.source === "git"); // not the by-address apps' Actions runs
+    const apps = await vercelApps();
     expect(deps.filter((d) => d.state === "error")).toHaveLength(1);
     const building = deps.filter((d) => d.state === "building");
     expect(building).toHaveLength(1);
@@ -203,12 +204,13 @@ describe("seedDemoDb: apps, deployments and uptime", () => {
     const apps = await listApps(NOW);
     expect(apps.length).toBeGreaterThanOrEqual(5);
     for (const app of apps) {
+      const byAddress = (await a.select().from(resources).where(sql`id = ${app.id}`))[0]?.meta.teamId === undefined;
       expect(app.monitors.length).toBeGreaterThan(0);
       expect(app.lastDeploy).not.toBeNull();
       expect(app.uptime30).not.toBeNull();
       expect(app.response.p95).not.toBeNull();
       expect(app.state).not.toBe("unknown");
-      expect(app.pageViews).toMatchObject({ enabled: true });
+      if (!byAddress) expect(app.pageViews).toMatchObject({ enabled: true });
     }
 
     const mons = await listMonitors(NOW);

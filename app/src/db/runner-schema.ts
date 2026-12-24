@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
-import { boolean, index, integer, jsonb, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
-import { githubRepos, ops } from "./schema";
+import { boolean, customType, index, integer, jsonb, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { githubRepos, monitors, ops } from "./schema";
 
 // Stage 9 slice 4 (owner 16 Oct): the runner on the owner's VM (runner/ at the repository root). drizzle.config.ts reads
 // this file too; RLS, grants and value checks are in drizzle/0052_runner_lockdown.sql. Separate from schema.ts so
@@ -21,6 +21,9 @@ export const runners = ops.table(
     lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
     version: text("version"),
     host: text("host"),
+    // Status picture (9 Dec 2026): the last time the runner asked for pictures. Kept apart from last_seen_at on purpose:
+    // a pictures-only runner must not look "online" to the lockfile flow, which would queue jobs nobody takes.
+    picturesSeenAt: timestamp("pictures_seen_at", { withTimezone: true }),
   },
   (t) => [uniqueIndex("runners_token_hash").on(t.tokenHash)],
 );
@@ -78,3 +81,19 @@ export const runnerJobs = ops.table(
     uniqueIndex("runner_jobs_archive_token").on(t.archiveTokenHash).where(sql`archive_token_hash is not null`),
   ],
 );
+
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => "bytea" });
+
+// Status picture (9 Dec 2026): the newest screenshot of a monitor's URL, taken by the runner in its pictures mode. One
+// row per monitor, gone with the monitor. claimed_at: handed to the runner (an upload is accepted for 10 minutes);
+// requested_at: the owner's "Take a new one". Checks (size, error length) are in drizzle/0070_status_pictures_lockdown.sql.
+export const statusPictures = ops.table("status_pictures", {
+  monitorId: uuid("monitor_id").primaryKey().references(() => monitors.id, { onDelete: "cascade" }),
+  image: bytea("image"),
+  takenAt: timestamp("taken_at", { withTimezone: true }),
+  requestedAt: timestamp("requested_at", { withTimezone: true }),
+  claimedAt: timestamp("claimed_at", { withTimezone: true }),
+  error: text("error"),
+  errorAt: timestamp("error_at", { withTimezone: true }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});

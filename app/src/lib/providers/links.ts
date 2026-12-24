@@ -81,7 +81,7 @@ export const PROVIDER_LINKS: Record<Provider, ProviderLink> = {
     needs: [
       "A separate fine-grained token (it starts with github_pat_), not the read-only one above",
       "Repository access: Only select repositories, the ones you want update PRs for",
-      "Repository permissions: Contents: Read and write, Pull requests: Read and write, Commit statuses: Read (for automatic merges). Nothing else (Metadata read is added by GitHub)",
+      "Repository permissions: Contents: Read and write, Pull requests: Read and write, Commit statuses: Read (for automatic merges). Optional: Actions: Read and write, to start deploys from Watchbell. Nothing more (Metadata read is added by GitHub)",
       "An expiry date. The console warns you 14 days before it ends.",
     ],
     checked: "2026-10-21",

@@ -1,7 +1,10 @@
-import type { DepSeverity } from "@/db/schema";
+import type { DepSeverity, Ecosystem } from "@/db/schema";
 import { compareVersions } from "@/lib/security/semver";
 import { type Dep, isPackageName } from "./lockfile";
-import { ALIASES_MAX, type FoundVuln, isVulnId, SUMMARY_MAX } from "./osv";
+import { ALIASES_MAX, type FoundVuln, isVulnId, SUMMARY_MAX, vulnKey } from "./osv";
+
+export { vulnKey };
+const isNpm = (v: { ecosystem?: Ecosystem }) => (v.ecosystem ?? "npm") === "npm";
 
 // Stage 9 slice 5: the scan's pure decisions. When a repository is scanned again, how a scan's findings become row
 // changes, how Dependabot alerts add to OSV's findings, and what an app's open vulnerabilities mean for its alert.
@@ -72,16 +75,18 @@ export function inRange(version: string, range: string): boolean {
 
 // Dependabot alerts OSV didn't already report (same package and the GHSA id or its CVE), at the installed versions their
 // range holds. A package not in the lockfile's list (or whose range can't be read) is skipped: no row without a version.
-export function mergeDependabot(found: FoundVuln[], alerts: DependabotAlert[], deps: Dep[]): FoundVuln[] {
+// 1.9: the alerts read are npm ones (parseDependabot), so they only match npm findings and npm packages; file: the npm
+// file the versions came from.
+export function mergeDependabot(found: FoundVuln[], alerts: DependabotAlert[], deps: Dep[], file?: string | null): FoundVuln[] {
   const out = [...found];
   for (const a of alerts) {
-    const known = out.some((f) => f.package === a.package && (f.vulnId === a.ghsaId || f.aliases.includes(a.ghsaId) || (a.cveId !== null && f.aliases.includes(a.cveId))));
+    const known = out.some((f) => isNpm(f) && f.package === a.package && (f.vulnId === a.ghsaId || f.aliases.includes(a.ghsaId) || (a.cveId !== null && f.aliases.includes(a.cveId))));
     if (known || !a.range) continue;
     for (const d of deps) {
-      if (d.name !== a.package || !inRange(d.version, a.range)) continue;
+      if (d.ecosystem !== "npm" || d.name !== a.package || !inRange(d.version, a.range)) continue;
       out.push({
         package: a.package, installedVersion: d.version, vulnId: a.ghsaId, aliases: a.cveId ? [a.cveId] : [], severity: a.severity,
-        fixedVersion: a.fixed, summary: a.summary, dev: a.dev || d.dev, source: "dependabot",
+        fixedVersion: a.fixed, summary: a.summary, dev: a.dev || d.dev, source: "dependabot", ecosystem: "npm", ...(file !== undefined ? { file } : {}),
       });
     }
   }
@@ -89,18 +94,20 @@ export function mergeDependabot(found: FoundVuln[], alerts: DependabotAlert[], d
 }
 
 // ---- found → row changes ----
+// ecosystem (1.9): absent means npm.
 export type OpenVuln = {
   id: string; package: string; installedVersion: string; vulnId: string; severity: DepSeverity; fixedVersion: string | null; summary: string;
-  aliases: string[]; dev: boolean; direct: boolean;
+  aliases: string[]; dev: boolean; direct: boolean; ecosystem?: Ecosystem;
 };
-export const vulnKey = (v: { package: string; installedVersion: string; vulnId: string }): string => `${v.package}@${v.installedVersion}|${v.vulnId}`;
 
 export type VulnPlan = {
   insert: (FoundVuln & { direct: boolean })[];
-  update: { id: string; severity: DepSeverity; fixedVersion: string | null; summary: string; aliases: string[]; dev: boolean; direct: boolean }[];
+  update: { id: string; severity: DepSeverity; fixedVersion: string | null; summary: string; aliases: string[]; dev: boolean; direct: boolean; file?: string | null }[];
   resolve: string[];
 };
 
+// Rows and findings are matched by ecosystem, package, version and advisory (vulnKey). `direct` names package.json's
+// dependencies, so only npm findings can be direct (1.9: the other manifests aren't read for it).
 export function planVulns(open: OpenVuln[], found: FoundVuln[], direct: ReadonlySet<string>): VulnPlan {
   const byKey = new Map(open.map((o) => [vulnKey(o), o]));
   const seen = new Set<string>();
@@ -109,10 +116,14 @@ export function planVulns(open: OpenVuln[], found: FoundVuln[], direct: Readonly
     const k = vulnKey(f);
     if (seen.has(k)) continue;
     seen.add(k);
-    const row = { ...f, aliases: f.aliases.slice(0, ALIASES_MAX), summary: f.summary.slice(0, SUMMARY_MAX), direct: direct.has(f.package) };
+    const row = { ...f, aliases: f.aliases.slice(0, ALIASES_MAX), summary: f.summary.slice(0, SUMMARY_MAX), direct: isNpm(f) && direct.has(f.package) };
     const had = byKey.get(k);
-    if (had) plan.update.push({ id: had.id, severity: row.severity, fixedVersion: row.fixedVersion, summary: row.summary, aliases: row.aliases, dev: row.dev, direct: row.direct });
-    else plan.insert.push(row);
+    if (had) {
+      plan.update.push({
+        id: had.id, severity: row.severity, fixedVersion: row.fixedVersion, summary: row.summary, aliases: row.aliases, dev: row.dev, direct: row.direct,
+        ...(f.file !== undefined ? { file: f.file } : {}),
+      });
+    } else plan.insert.push(row);
   }
   plan.resolve = open.filter((o) => !seen.has(vulnKey(o))).map((o) => o.id);
   return plan;
@@ -128,7 +139,7 @@ export function knownFindings(open: (OpenVuln & { source?: "osv" | "dependabot" 
     if (!o.fixedVersion || o.source === "dependabot") continue;
     out.set(vulnKey(o), {
       package: o.package, installedVersion: o.installedVersion, vulnId: o.vulnId, aliases: o.aliases, severity: o.severity, fixedVersion: o.fixedVersion,
-      summary: o.summary, dev: o.dev, source: "osv",
+      summary: o.summary, dev: o.dev, source: "osv", ...(o.ecosystem ? { ecosystem: o.ecosystem } : {}),
     });
   }
   return out;
@@ -138,7 +149,7 @@ export function knownFindings(open: (OpenVuln & { source?: "osv" | "dependabot" 
 export function idsToRead(deps: Dep[], ids: string[][], known: ReadonlyMap<string, FoundVuln>): string[] {
   const need = new Set<string>();
   deps.forEach((d, i) => {
-    for (const id of ids[i] ?? []) if (!known.has(`${d.name}@${d.version}|${id}`)) need.add(id);
+    for (const id of ids[i] ?? []) if (!known.has(vulnKey({ package: d.name, installedVersion: d.version, vulnId: id, ecosystem: d.ecosystem }))) need.add(id);
   });
   return [...need];
 }

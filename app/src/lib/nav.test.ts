@@ -16,9 +16,9 @@ describe("nav", () => {
   it("puts today's pages where spec §5 says", () => {
     expect(groupKeys()).toEqual({
       Home: ["overview", "topology", "events", "status"],
-      Hosting: ["apps", "deployments", "deploy", "domains", "dns", "uptime", "logs"],
+      Hosting: ["apps", "add", "deployments", "deploy", "domains", "dns", "uptime", "logs"],
       Database: ["supabase", "neon", "firebase", "turso", "upstash", "d1", "sql", "catalog"],
-      DevOps: ["repos"],
+      DevOps: ["repos", "dependencies"],
       Manage: ["alerts", "status-page", "reports", "connections", "settings", "sections", "backups"],
     });
     const all = NAV.flatMap((g) => g.items.map((i) => i.key));
@@ -28,9 +28,19 @@ describe("nav", () => {
   // Owner 12 Nov: sub-headings in Hosting, Database and DevOps (same URLs, only the menu grouping).
   it("groups each section's items under sub-headings", () => {
     const subs = (group: string) => NAV.find((g) => g.group === group)!.items.map((i) => `${i.sub}:${i.key}`);
-    expect(subs("Hosting")).toEqual(["Apps:apps", "Apps:deployments", "Apps:deploy", "Network:domains", "Network:dns", "Watch:uptime", "Watch:logs"]);
+    expect(subs("Hosting")).toEqual(["Apps:apps", "Apps:add", "Apps:deployments", "Apps:deploy", "Network:domains", "Network:dns", "Watch:uptime", "Watch:logs"]);
     expect(subs("Database")).toEqual(["Providers:supabase", "Providers:neon", "Providers:firebase", "Providers:turso", "Providers:upstash", "Providers:d1", "Tools:sql", "Tools:catalog"]);
-    expect(subs("DevOps")).toEqual(["Code:repos", "Servers:containers", "Security:os"]);
+    expect(subs("DevOps")).toEqual(["Code:repos", "Code:dependencies", "Servers:containers", "Security:os"]);
+  });
+
+  // Watchbell 1.9 (spec §2): Add an app, right after Applications, NEW since 1.9, not for viewers.
+  it("lists Add an app after Applications, tagged new in 1.9", () => {
+    const item = NAV.flatMap((g) => g.items).find((i) => i.key === "add");
+    expect(item).toEqual({ key: "add", label: "Add an app", href: "/apps/add", icon: "plus", stage: 16, hideForViewer: true, sub: "Apps", since: "1.9", tag: "new" });
+    expect(findNav("/apps/add")?.key).toBe("add");
+    expect(findNav("/apps/123e4567-e89b-42d3-a456-426614174000")?.key).toBe("apps");
+    expect(keys("operator")).toContain("add");
+    expect(keys("viewer")).not.toContain("add");
   });
 
   it("keeps every existing URL", () => {
@@ -40,7 +50,7 @@ describe("nav", () => {
   });
 
   it("puts the GitHub pages under DevOps › Code and Containers under Servers", () => {
-    expect(NAV.find((g) => g.section === "devops")?.items.map((i) => [i.key, i.sub])).toEqual([["repos", "Code"], ["containers", "Servers"], ["os", "Security"]]);
+    expect(NAV.find((g) => g.section === "devops")?.items.map((i) => [i.key, i.sub])).toEqual([["repos", "Code"], ["dependencies", "Code"], ["containers", "Servers"], ["os", "Security"]]);
     expect(groupOf("repos")).toBe("DevOps");
     expect(sectionOf("uptime")).toBe("hosting");
     expect(sectionOf("alerts")).toBe("manage");

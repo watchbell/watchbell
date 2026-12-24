@@ -183,6 +183,9 @@ Watchbell tidak pernah push langsung ke default branch Anda.
   otomatis). Tidak ada yang lain (GitHub menambahkan Metadata: Read sendiri).
 - Untuk menambahkan workflow CI dari [Build files](pages.md) (`.github/workflows/ci.yml`), token juga perlu Workflows:
   Read and write. Tanpa izin itu pull request tetap dibuka, tanpa file tersebut, dan menyebutkannya.
+- Untuk menjalankan workflow deploy sebuah app dari Watchbell (tombol **Deploy** pada app yang ditambahkan lewat
+  alamatnya), token juga perlu Actions: Read and write. Tanpa izin itu tombolnya mati dan menyebutkan apa yang perlu
+  ditambah. Lihat [Bahasa apa pun, host apa pun](any-language.md).
 - Set tanggal kedaluwarsa.
 
 Lihat [Auto-actions](auto-actions.md#perbaikan-keamanan-otomatis).

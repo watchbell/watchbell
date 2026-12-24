@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { Dep } from "./lockfile";
 import type { FoundVuln } from "./osv";
 import { findings } from "./osv";
 import {
@@ -65,10 +66,10 @@ describe("Dependabot", () => {
 
   it("adds only what OSV didn't report, at the installed versions the range holds", () => {
     const alerts = parseDependabot([alert(), alert({ security_advisory: { ghsa_id: "GHSA-a", cve_id: null, summary: "", severity: "high" }, dependency: { package: { ecosystem: "npm", name: "next" } } })])!;
-    const deps = [{ name: "lodash", version: "4.17.20", dev: false }, { name: "lodash", version: "4.17.21", dev: false }];
+    const deps: Dep[] = [{ name: "lodash", version: "4.17.20", dev: false, ecosystem: "npm" }, { name: "lodash", version: "4.17.21", dev: false, ecosystem: "npm" }];
     const out = mergeDependabot([found()], alerts, deps);
     expect(out).toHaveLength(2);
-    expect(out[1]).toEqual({ package: "lodash", installedVersion: "4.17.20", vulnId: "GHSA-lo", aliases: ["CVE-2021-23337"], severity: "high", fixedVersion: "4.17.21", summary: "Command injection", dev: false, source: "dependabot" });
+    expect(out[1]).toEqual({ package: "lodash", installedVersion: "4.17.20", vulnId: "GHSA-lo", aliases: ["CVE-2021-23337"], severity: "high", fixedVersion: "4.17.21", summary: "Command injection", dev: false, source: "dependabot", ecosystem: "npm" });
   });
 });
 
@@ -79,6 +80,42 @@ describe("planVulns", () => {
     expect(plan.update).toEqual([{ id: "row-1", severity: "critical", fixedVersion: "15.2.3", summary: "Bad", aliases: ["CVE-2025-1"], dev: false, direct: true }]);
     expect(plan.insert.map((v) => [v.package, v.direct])).toEqual([["ws", false]]);
     expect(plan.resolve).toEqual(["row-2"]);
+  });
+});
+
+// Watchbell 1.9: the same name, version and advisory in two ecosystems are two rows.
+describe("planVulns and Dependabot across ecosystems", () => {
+  it("an npm row and a PyPI finding of the same name, version and advisory don't merge; non-npm is never direct", () => {
+    const plan = planVulns([open({ package: "requests", installedVersion: "2.0.0", vulnId: "GHSA-r" })],
+      [found({ package: "requests", installedVersion: "2.0.0", vulnId: "GHSA-r", ecosystem: "PyPI", file: "poetry.lock" })], new Set(["requests"]));
+    expect(plan.update).toEqual([]);
+    expect(plan.insert).toEqual([expect.objectContaining({ package: "requests", ecosystem: "PyPI", file: "poetry.lock", direct: false })]);
+    expect(plan.resolve).toEqual(["row-1"]);
+  });
+
+  it("an update carries the file the finding came from", () => {
+    const plan = planVulns([open({ ecosystem: "Packagist", package: "guzzlehttp/guzzle" })], [found({ package: "guzzlehttp/guzzle", ecosystem: "Packagist", file: "composer.lock" })], new Set());
+    expect(plan.update).toEqual([expect.objectContaining({ id: "row-1", file: "composer.lock" })]);
+  });
+
+  it("knownFindings and idsToRead key by ecosystem", () => {
+    const known = knownFindings([open({ ecosystem: "PyPI", package: "requests", installedVersion: "2.0.0", vulnId: "GHSA-r" })], false);
+    const npmDep: Dep = { name: "requests", version: "2.0.0", dev: false, ecosystem: "npm" };
+    const pyDep: Dep = { ...npmDep, ecosystem: "PyPI" };
+    expect(idsToRead([npmDep, pyDep], [["GHSA-r"], ["GHSA-r"]], known)).toEqual(["GHSA-r"]);
+    expect(idsToRead([pyDep], [["GHSA-r"]], known)).toEqual([]);
+  });
+
+  it("a Dependabot alert (npm) never lands on a PyPI package of the same name", () => {
+    const alerts = parseDependabot([{
+      state: "open", dependency: { package: { ecosystem: "npm", name: "lodash" }, scope: "runtime" },
+      security_advisory: { ghsa_id: "GHSA-lo", cve_id: null, summary: "x", severity: "high" },
+      security_vulnerability: { severity: "high", vulnerable_version_range: "< 4.17.21", first_patched_version: { identifier: "4.17.21" } },
+    }])!;
+    const deps: Dep[] = [{ name: "lodash", version: "4.17.20", dev: false, ecosystem: "PyPI" }];
+    expect(mergeDependabot([], alerts, deps)).toEqual([]);
+    const npm: Dep[] = [{ ...deps[0], ecosystem: "npm" }];
+    expect(mergeDependabot([], alerts, npm, "package-lock.json")).toEqual([expect.objectContaining({ package: "lodash", ecosystem: "npm", file: "package-lock.json" })]);
   });
 });
 
@@ -169,9 +206,9 @@ describe("reusing stored advisories (fast re-scans)", () => {
 
   it("reads only the ids some dependency still needs, and joins the known ones", () => {
     const known = knownFindings([open()], false);
-    const deps = [{ name: "next", version: "15.0.0", dev: false }, { name: "next", version: "14.0.0", dev: true }];
+    const deps: Dep[] = [{ name: "next", version: "15.0.0", dev: false, ecosystem: "npm" }, { name: "next", version: "14.0.0", dev: true, ecosystem: "npm" }];
     expect(idsToRead(deps, [["GHSA-a"], []], known)).toEqual([]);
     expect(idsToRead(deps, [["GHSA-a", "GHSA-b"], ["GHSA-a"]], known)).toEqual(["GHSA-b", "GHSA-a"]);
-    expect(findings(deps, [["GHSA-a"], []], new Map(), known)).toEqual([{ package: "next", installedVersion: "15.0.0", vulnId: "GHSA-a", aliases: [], severity: "high", fixedVersion: "15.2.3", summary: "Bad", dev: false, source: "osv" }]);
+    expect(findings(deps, [["GHSA-a"], []], new Map(), known)).toEqual([{ package: "next", installedVersion: "15.0.0", vulnId: "GHSA-a", aliases: [], severity: "high", fixedVersion: "15.2.3", summary: "Bad", dev: false, source: "osv", ecosystem: "npm", file: null }]);
   });
 });

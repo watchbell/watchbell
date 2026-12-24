@@ -40,6 +40,11 @@ export type Extension = {
   runner?: RunnerExtension;
   // The runner's preview of a repository (Run / Stop, status, logs), under Repository on its page, owner only.
   RepoPreviewSlot?: ComponentType<{ repoId: string }>;
+  // Status picture (9 Dec 2026): the runner's screenshot of the app's site, at the foot of the Status card, owner only.
+  StatusPictureSlot?: ComponentType<{ appId: string }>;
+  // Status picture through GitHub Actions (9 Dec 2026): asks the actions repository for fresh pictures after a state
+  // change or a retake. Never throws; without it pictures arrive only on the hourly schedule.
+  pictures?: { kick(why: "state" | "retake", opts?: { deadline?: number }): Promise<unknown> };
   // Watchbell 1.3: a failed build's log explained by the owner's AI provider (what broke, the likely fix, the file).
   // Without it the build-logs drawer has no Explain with AI button.
   explainBuild?: (input: { app: string; lines: BuildLine[]; memberId: string }) => Promise<{ ok: true; text: string; model: string } | { ok: false; error: string }>;

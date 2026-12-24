@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Host, LangTile } from "@/data/hosting";
-import { afterDeploy, handoffHint, langAfterRepo, langForRepo, nextStep, watchLine } from "./target";
+import { addAppHref, afterDeploy, handoffHint, langAfterRepo, langForRepo, nextStep, watchLine } from "./target";
 
 const vercel: Host = { id: "vercel", name: "Vercel", cost: "free", price: "Free", from: "git / CLI", newUrl: "https://vercel.com/new", provider: "vercel", source: "https://vercel.com/pricing" };
 const render: Host = { id: "render", name: "Render", cost: "free", price: "Free", from: "git / Docker", newUrl: "https://dashboard.render.com/", menu: "New › Web Service", source: "https://render.com/pricing" };
@@ -72,11 +72,18 @@ describe("what Watchbell does afterwards (review I2)", () => {
     expect(watchLine(vercel, { connected: both, broken: none })).toBe("Syncs it: deployments, logs and uptime");
     expect(watchLine(vercel, { connected: none, broken: none })).toBe("Syncs it once Vercel is connected");
     expect(watchLine(vercel, { connected: none, broken: new Set(["vercel"]) })).toBe("Connection failing: fix it to sync");
-    expect(watchLine(render, { connected: both, broken: none })).toBe("Uptime checks only");
+    expect(watchLine(render, { connected: both, broken: none })).toBe("Uptime, pictures, heartbeats, dependencies, deploys from Actions");
+  });
+  it("an FTP host gets no repository pipeline", () => {
+    const ftp: Host = { ...render, id: "infinityfree", name: "InfinityFree", from: "FTP", picksRepo: false };
+    expect(watchLine(ftp, { connected: none, broken: none })).toBe("Uptime, pictures, heartbeats");
+  });
+  it("links step 4 to Add an app with the language and the host preselected", () => {
+    expect(addAppHref("rust", "fly")).toBe("/apps/add?lang=rust&host=fly");
   });
   it("says where a new Vercel project turns up, since new projects aren't watched by default", () => {
     expect(afterDeploy(vercel)).toBe("After the next sync (daily, or Sync now) it's listed under Sync on Connections: tick it there, or turn on Watch new ones automatically.");
-    expect(afterDeploy(render)).toBe("When it's live, add its address to Uptime.");
+    expect(afterDeploy(render)).toBe("When it's live, add it to Watchbell.");
   });
 });
 

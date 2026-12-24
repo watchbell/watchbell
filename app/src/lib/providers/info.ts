@@ -65,12 +65,14 @@ export const PROVIDER_INFO: Record<Provider, ProviderLink & {
     accessNote: "Metadata, Contents and Actions read", multiAccount: false,
     note: "A read-only fine-grained token. Sync lists your repositories; apps are linked to theirs, and their GitHub Actions status shows on the app page.",
   },
-  // Stage 9 slice 5 (owner 16 Oct): a SEPARATE token, only for the office's approved "Open package update PR" (a new
-  // branch and a pull request that bumps vulnerable packages). Never used to read, never pushes to the default branch.
+  // Stage 9 slice 5 (owner 16 Oct): a SEPARATE token for the office's approved "Open package update PR" (a new branch
+  // and a pull request that bumps vulnerable packages) and, 1.9, optionally for starting an app's deploy workflow.
+  // It reads only what those writes need (the branch head and file it edits, the deploy workflow's state); never pushes
+  // to the default branch.
   github_write: {
     ...PROVIDER_LINKS.github_write,
     name: "GitHub (PR write)", icon: "github", credentialKind: "Fine-grained token",
-    accessNote: "Contents and Pull requests read and write, Commit statuses read, chosen repositories", multiAccount: false,
-    note: "Optional. Opens pull requests that update vulnerable packages (when you approve one, or by itself with Automatic security fixes) and, with automatic fixes and auto-rollback on, squash-merges Watchbell's own PRs once CI, the Vercel preview and its smoke test pass. It never pushes to the default branch directly.",
+    accessNote: "Contents and Pull requests read and write, Commit statuses read, chosen repositories (optional: Actions: Read and write, to start deploys from Watchbell)", multiAccount: false,
+    note: "Optional. Opens pull requests that update vulnerable packages (when you approve one, or by itself with Automatic security fixes) and, with automatic fixes and auto-rollback on, squash-merges Watchbell's own PRs once CI, the Vercel preview and its smoke test pass. With Actions: Read and write it also starts an app's deploy workflow from its Deployments tab. It never pushes to the default branch directly.",
   },
 };

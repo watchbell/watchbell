@@ -59,12 +59,13 @@ async function frameworkPlanOf(appId: string): Promise<FrameworkPlan | null> {
   return s ? frameworkPlan({ version: s.version, status: s.status, findings: Array.isArray(s.findings) ? s.findings : [] }) : null;
 }
 
-// The scan's open advisories of a repository, as the PR's upgrades and the installed versions they move away from.
+// The scan's open npm advisories of a repository, as the PR's upgrades and the installed versions they move away from
+// (1.9: the PR changes package.json, so other ecosystems' rows are left to a later step).
 async function dependencyPlanOf(repoId: string): Promise<{ upgrades: Upgrade[]; installed: Map<string, string> }> {
   const open = await db().select({
     package: dependencyVulns.package, installedVersion: dependencyVulns.installedVersion, fixedVersion: dependencyVulns.fixedVersion, vulnId: dependencyVulns.vulnId,
     aliases: dependencyVulns.aliases, severity: dependencyVulns.severity, direct: dependencyVulns.direct, dev: dependencyVulns.dev,
-  }).from(dependencyVulns).where(and(eq(dependencyVulns.repoId, repoId), isNull(dependencyVulns.resolvedAt))).limit(2_000);
+  }).from(dependencyVulns).where(and(eq(dependencyVulns.repoId, repoId), isNull(dependencyVulns.resolvedAt), eq(dependencyVulns.ecosystem, "npm"))).limit(2_000);
   return { upgrades: upgradesFor(open), installed: installedOf(open) };
 }
 

@@ -4,8 +4,17 @@
 // binary and not read). Without a lockfile, package.json's ranges give an approximate list (the lowest version each
 // simple range allows). Nothing here throws: an unreadable file is null.
 
-export type Dep = { name: string; version: string; dev: boolean };
-export type LockKind = "npm" | "pnpm" | "yarn" | "bun" | "package-json";
+import type { Ecosystem } from "@/db/schema";
+import { parseCargoLock } from "./readers/cargo";
+import { parseComposerLock, type Read } from "./readers/composer";
+import { parseGoMod } from "./readers/go";
+import { parseGradleLock, parsePom } from "./readers/java";
+import { parsePipfileLock, parsePoetryLock, parseRequirements, parseUvLock } from "./readers/python";
+
+export type Dep = { name: string; version: string; dev: boolean; ecosystem: Ecosystem };
+export type LockKind =
+  | "npm" | "pnpm" | "yarn" | "bun" | "package-json"
+  | "composer" | "gomod" | "poetry" | "uv" | "pipfile" | "requirements" | "gradle" | "pom" | "cargo";
 export type Parsed = { kind: LockKind; deps: Dep[]; approximate: boolean };
 
 // Root files tried in this order: the first that exists is the lockfile.
@@ -15,11 +24,24 @@ export const LOCKFILES: { path: string; kind: Exclude<LockKind, "package-json"> 
   { path: "pnpm-lock.yaml", kind: "pnpm" },
   { path: "yarn.lock", kind: "yarn" },
   { path: "bun.lock", kind: "bun" },
+  { path: "composer.lock", kind: "composer" },
+  { path: "go.mod", kind: "gomod" },
+  { path: "poetry.lock", kind: "poetry" },
+  { path: "uv.lock", kind: "uv" },
+  { path: "Pipfile.lock", kind: "pipfile" },
+  { path: "requirements.txt", kind: "requirements" },
+  { path: "gradle.lockfile", kind: "gradle" },
+  { path: "pom.xml", kind: "pom" },
+  { path: "Cargo.lock", kind: "cargo" },
 ];
 
 export const MAX_DEPS = 10_000;
 const NAME = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9._~-][a-z0-9._~-]*$/i;
 const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+// Other ecosystems: names and versions vary too much for one pattern, so only the shape is checked.
+const looseName = (v: string): boolean => v.length > 0 && v.length <= 300 && !/\s/.test(v);
+const looseVersion = (v: string): boolean => v.length > 0 && v.length <= 100 && !/\s/.test(v);
 
 export const isPackageName = (v: string): boolean => v.length <= 214 && NAME.test(v);
 export const isVersion = (v: string): boolean => v.length <= 100 && VERSION.test(v);
@@ -31,8 +53,9 @@ const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !
 function collect(list: Dep[]): Dep[] {
   const by = new Map<string, Dep>();
   for (const d of list) {
-    if (!isPackageName(d.name) || !isVersion(d.version)) continue;
-    const k = `${d.name}@${d.version}`;
+    const ok = d.ecosystem === "npm" ? isPackageName(d.name) && isVersion(d.version) : looseName(d.name) && looseVersion(d.version);
+    if (!ok) continue;
+    const k = `${d.ecosystem}:${d.name}@${d.version}`;
     const had = by.get(k);
     if (had) had.dev = had.dev && d.dev;
     else by.set(k, { ...d });
@@ -65,7 +88,7 @@ export function parsePackageLock(text: string): Dep[] | null {
       if (!path || !isObj(v) || v.link === true || typeof v.version !== "string") continue;
       const name = typeof v.name === "string" && path.includes("node_modules/") ? v.name : nameFromPath(path);
       if (!name) continue;
-      out.push({ name, version: v.version, dev: v.dev === true });
+      out.push({ name, version: v.version, dev: v.dev === true, ecosystem: "npm" });
     }
     return collect(out);
   }
@@ -75,7 +98,7 @@ export function parsePackageLock(text: string): Dep[] | null {
       if (depth > 40) return;
       for (const [name, v] of Object.entries(deps)) {
         if (!isObj(v)) continue;
-        if (typeof v.version === "string") out.push({ name, version: v.version, dev: v.dev === true });
+        if (typeof v.version === "string") out.push({ name, version: v.version, dev: v.dev === true, ecosystem: "npm" });
         if (isObj(v.dependencies)) walk(v.dependencies, depth + 1);
       }
     };
@@ -117,7 +140,7 @@ export function parsePnpmLock(text: string): Dep[] | null {
     const key = /^ {2}(\S.*?):\s*$/.exec(line);
     if (key) {
       const p = pnpmKey(key[1]);
-      current = p ? { ...p, dev: false } : null;
+      current = p ? { ...p, dev: false, ecosystem: "npm" } : null;
       if (current) out.push(current);
       continue;
     }
@@ -149,7 +172,7 @@ export function parseYarnLock(text: string): Dep[] | null {
     }
     const v = /^ {2}version:?\s+"?([^"\s]+)"?\s*$/.exec(line);
     if (v && name) {
-      out.push({ name, version: v[1], dev: false });
+      out.push({ name, version: v[1], dev: false, ecosystem: "npm" });
       name = null;
     }
   }
@@ -166,7 +189,7 @@ export function parseBunLock(text: string): Dep[] | null {
     const id = v[0];
     const at = id.lastIndexOf("@");
     if (at <= 0) continue;
-    out.push({ name: id.slice(0, at), version: id.slice(at + 1), dev: false });
+    out.push({ name: id.slice(0, at), version: id.slice(at + 1), dev: false, ecosystem: "npm" });
   }
   return collect(out);
 }
@@ -199,7 +222,7 @@ export function depsFromManifest(m: Manifest): Dep[] {
   const add = (map: Record<string, string>, dev: boolean) => {
     for (const [name, range] of Object.entries(map)) {
       const v = minVersion(range);
-      if (v) out.push({ name, version: v, dev });
+      if (v) out.push({ name, version: v, dev, ecosystem: "npm" });
     }
   };
   add(m.dependencies, false);
@@ -208,13 +231,46 @@ export function depsFromManifest(m: Manifest): Dep[] {
   return collect(out);
 }
 
+function readOther(kind: Exclude<LockKind, "package-json">, text: string): Read | null {
+  switch (kind) {
+    case "composer": return parseComposerLock(text);
+    case "gomod": return parseGoMod(text);
+    case "poetry": return parsePoetryLock(text);
+    case "uv": return parseUvLock(text);
+    case "pipfile": return parsePipfileLock(text);
+    case "requirements": return parseRequirements(text);
+    case "gradle": return parseGradleLock(text);
+    case "pom": return parsePom(text);
+    case "cargo": return parseCargoLock(text);
+    default: return null;
+  }
+}
+
 export function parseLockfile(kind: Exclude<LockKind, "package-json">, text: string): Dep[] | null {
   switch (kind) {
     case "npm": return parsePackageLock(text);
     case "pnpm": return parsePnpmLock(text);
     case "yarn": return parseYarnLock(text);
     case "bun": return parseBunLock(text);
+    default: {
+      const r = readOther(kind, text);
+      return r ? collect(r.deps) : null;
+    }
   }
+}
+
+// The list is a best guess rather than an exact install: a manifest's ranges (package.json), pom.xml's declared versions,
+// or a requirements.txt that has lines without an exact `==` pin.
+export function isApproximate(kind: LockKind, text: string): boolean {
+  if (kind === "package-json" || kind === "pom") return true;
+  if (kind === "requirements") return parseRequirements(text).skipped > 0;
+  return false;
+}
+
+// Entries the reader saw but could not turn into an exact name and version (ranges, branches, path crates, missing versions).
+export function skippedCount(kind: LockKind, text: string): number {
+  if (kind === "package-json") return 0;
+  return readOther(kind, text)?.skipped ?? 0;
 }
 
 // The manifest's direct dependency names (any group).

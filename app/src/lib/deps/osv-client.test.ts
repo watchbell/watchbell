@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { advisories, DETAILS_MAX, queryBatch } from "./osv-client";
+import type { Dep } from "./lockfile";
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-const deps = [{ name: "next", version: "15.0.0", dev: false }, { name: "zod", version: "3.22.0", dev: false }];
+const deps: Dep[] = [{ name: "next", version: "15.0.0", dev: false, ecosystem: "npm" }, { name: "zod", version: "3.22.0", dev: false, ecosystem: "npm" }];
 
 describe("queryBatch", () => {
   it("POSTs one querybatch with npm queries and returns the ids in order", async () => {

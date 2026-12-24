@@ -2,6 +2,65 @@
 
 All notable changes to Watchbell are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.9.0
+
+Any language, any host: apps that aren't on Vercel, with dependency advisories and deploys from GitHub Actions.
+
+### Added
+
+- **Add an app by its address:** Hosting › Add an app watches an app on any host (a VPS, Render, Fly.io, shared
+  hosting…) in any language. Give it a name, a public https address, optionally the GitHub repository and folder it is
+  built from, and where it runs. **Add and check now** adds a monitor on `/` and checks it, names the repository's
+  language (PHP and Laravel, Go, Python with FastAPI or Django, Java and Spring, Rust, Node), scans its dependencies and
+  adds the usual health path (`/up`, `/actuator/health`, `/healthz`, `/health`) as a second monitor when it answers 200.
+  The app works like any other on Uptime, alerts, maintenance windows, workspaces and the status page; no provider token
+  is needed. Edit it, or remove it (owner), from the **Added by address** box on its Details tab. See
+  [Any language, any host](docs/any-language.md).
+- **Dependency advisories for five more ecosystems:** the Dependencies card reads `composer.lock` (Packagist), `go.mod`
+  (Go), `poetry.lock`, `uv.lock`, `Pipfile.lock` or pinned `requirements.txt` lines (PyPI), `gradle.lockfile` or
+  `pom.xml` (Maven) and `Cargo.lock` (crates.io), and asks OSV.dev as for npm. A repository with several package
+  managers is scanned for each. `pom.xml` and a `requirements.txt` with unpinned lines are marked approximate. Fix pull
+  requests stay npm-only for now; the card says so. See
+  [Which files are read](docs/any-language.md#which-files-are-read).
+- **Dependencies page** (DevOps › Dependencies): every open advisory of every watched app, with a filter and a tile per
+  ecosystem; a row opens the app.
+- **Deploy history from GitHub Actions:** for an app added by address, the runs of its repository's deploy workflow show
+  on its Deployments tab and in Hosting › Deployments, read with the read-only GitHub token. Watchbell picks the one
+  workflow whose name says deploy, or the one you set. Push and manual runs count; a failed production run raises
+  DeploymentFailed, a cancelled one nothing.
+- **Deploy button:** on that tab, operators and owners can start the deploy workflow on a branch (`workflow_dispatch`).
+  It needs **Actions: Read and write** on the GitHub PR-write token and a `workflow_dispatch` trigger in the workflow;
+  without the permission the tab says what to add. It refuses while a run is still in progress. See
+  [The Deploy button](docs/any-language.md#the-deploy-button).
+- **Deploy an app:** a Rust tile (Render, Cloudflare Workers through WebAssembly, Northflank, Fly.io), a **Watchbell
+  can** line per host that says what an app added by address gets there, and a step 4 that opens Add an app with the
+  host already set. The hosts were checked against their official pages again on 24 Dec 2026: Railway is now listed
+  as free, with $5 of credit a month, and sleeps when idle; Northflank needs a card; Deno Deploy closes in April 2027.
+- **NEW and UPDATED tags** in the menu for 30 days after a release: NEW on Add an app and Dependencies, UPDATED on
+  Applications, Deployments, Deploy an app and Uptime.
+- **Docker image:** `ghcr.io/watchbell/watchbell`, first published with 1.8.10, is now built for every release with the
+  same tag (`1.9.0`, `1.9`, `latest`). See [Docker and Kubernetes](docs/docker.md).
+
+### Fixed
+
+- On a self-hosted Watchbell that has no owner yet, sign-in now sends you to `/setup` instead of a form nobody can use
+  (a container never opens `/setup` by itself). The setup page names the container log for the setup code.
+- The command line ignores a Kubernetes service link in `WATCHBELL_PORT` or `WATCHBELL_HOST` (`tcp://…`, set for a
+  Service named `watchbell`) and says so at start, instead of refusing to start.
+
+### Security
+
+- `vite` 8.4.4 in the app's development tools (it isn't part of the running console).
+
+### Upgrading
+
+A self-hosted Watchbell applies its own migrations on start. With your own Postgres (`DATABASE_URL`), apply
+`app/drizzle-selfhost/0016` to `0018` first. The cloud edition needs migrations `0069` to `0071` (two tables for
+status pictures, which this edition doesn't take yet, and the `manual` provider plus an ecosystem and file on
+dependency advisories). The workflow in your actions repository is unchanged. To use **Deploy** on an app added by
+address, add **Actions: Read and write** to the GitHub PR-write token; deploy history needs nothing new, since the
+read-only token already has Actions: Read.
+
 ## 1.8.10
 
 Small fixes to transitive fixes, and no Vercel script on self-host.

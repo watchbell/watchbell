@@ -82,7 +82,9 @@ describe("buildItems", () => {
     expect(buildItems("owner", null).map((i) => i.href)).toContain("/supabase");
   });
   it("works before the apps have loaded", () => {
-    expect(buildItems("operator", null).some((i) => i.href.startsWith("/apps/"))).toBe(false);
+    // Only pages (1.9: "Add an app" is the page /apps/add), no app or monitor entries yet.
+    expect(buildItems("operator", null).every((i) => i.id.startsWith("page:"))).toBe(true);
+    expect(buildItems("operator", null).some((i) => /^\/apps\/[0-9a-f-]{36}$/.test(i.href))).toBe(false);
   });
   it("gives every item a unique id", () => {
     const ids = buildItems("owner", source).map((i) => i.id);

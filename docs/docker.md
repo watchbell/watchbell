@@ -29,7 +29,7 @@ docker logs watchbell 2>&1 | grep "setup code"
 Open http://localhost:3100/setup, enter the code and create the owner account ([First run](first-run.md) explains the
 rest). The code is valid for 24 hours; a restart replaces it.
 
-Tags: `latest`, a release such as `1.8.10`, and `1.8` (the newest `1.8.x`). Pin a release on a server so an upgrade
+Tags: `latest`, a release such as `1.9.0`, and `1.9` (the newest `1.9.x`). Pin a release on a server so an upgrade
 happens when you choose.
 
 Settings you would put in `.env` can also be passed with `-e`, for example `-e WATCHBELL_TIMEZONE=Europe/Berlin`. A
@@ -43,7 +43,7 @@ port, a domain behind a proxy), set `WATCHBELL_SITE_URL` to that address, and wi
 ```yaml
 services:
   watchbell:
-    image: ghcr.io/watchbell/watchbell:1.8.10
+    image: ghcr.io/watchbell/watchbell:1.9.0
     restart: unless-stopped
     ports:
       - "3100:3100"
@@ -65,7 +65,8 @@ Three things matter:
 - **One replica, strategy `Recreate`.** The database is a single file that one process opens at a time; two pods at
   once, even for a moment during a rolling update, would fight over it.
 - **`enableServiceLinks: false`.** Kubernetes adds variables named after each Service to the pods. For a Service named
-  `watchbell` that includes `WATCHBELL_PORT=tcp://10.x.x.x:3100`, which Watchbell reads as its port and refuses to start.
+  `watchbell` that includes `WATCHBELL_PORT=tcp://10.x.x.x:3100`. Since 1.9 Watchbell ignores such a value and prints a
+  note in the log (before 1.9 it refused to start); turning service links off keeps the log clean.
 - **The address.** Set `WATCHBELL_SITE_URL` to the HTTPS address people open, and `WATCHBELL_TRUSTED_PROXY_HOPS=1` for the
   ingress controller or the OpenShift router in front.
 
@@ -100,7 +101,7 @@ spec:
       enableServiceLinks: false
       containers:
         - name: watchbell
-          image: ghcr.io/watchbell/watchbell:1.8.10
+          image: ghcr.io/watchbell/watchbell:1.9.0
           ports:
             - containerPort: 3100
               name: http

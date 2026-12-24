@@ -325,6 +325,21 @@ describe("first run and the settings file", () => {
     assert.match(h.log.err.join("\n"), /SITE_URL \(http:\/\/localhost:3999\) names port 3999, but Watchbell listens on port 3100/);
   });
 
+  test("a Kubernetes service link (WATCHBELL_PORT=tcp://ip:port, from a Service named watchbell) is ignored with a note, not a crash", async () => {
+    const h = harness({ env: { WATCHBELL_PORT: "tcp://172.30.205.125:3100", WATCHBELL_HOST: "tcp://172.30.205.125:3100" } });
+    assert.equal(await h.run(["--no-open"]), 0, h.log.err.join("\n"));
+    const { env } = h.log.spawns[0].opts;
+    assert.equal(env.PORT, "3100");
+    assert.equal(env.HOSTNAME, "127.0.0.1");
+    const err = h.log.err.join("\n");
+    assert.match(err, /WATCHBELL_PORT=tcp:\/\/172\.30\.205\.125:3100 is ignored: it looks like a Kubernetes service link .*enableServiceLinks: false/);
+    assert.match(err, /WATCHBELL_HOST=tcp:\/\/172\.30\.205\.125:3100 is ignored/);
+    // The file's PORT still decides, and is what the note names.
+    fs.writeFileSync(h.envFile, fs.readFileSync(h.envFile, "utf8").replace("PORT=3100", "PORT=3400"));
+    assert.equal(await h.run(["--no-open"]), 0, h.log.err.join("\n"));
+    assert.equal(h.log.spawns[1].opts.env.PORT, "3400");
+  });
+
   test("an invalid port is a clear error", async () => {
     const h = harness({ env: { WATCHBELL_PORT: "http" } });
     assert.equal(await h.run(["status"]), 1);

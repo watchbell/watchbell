@@ -49,7 +49,7 @@ export function nextStep(host: Host, opts: { connected: ReadonlySet<HostedProvid
 
 // Review I2: syncing is claimed only while the connection works.
 export function watchLine(host: Host, s: { connected: ReadonlySet<HostedProvider>; broken: ReadonlySet<HostedProvider> }): string {
-  if (!host.provider) return "Uptime checks only";
+  if (!host.provider) return /\bFTP\b/i.test(host.from) ? "Uptime, pictures, heartbeats" : "Uptime, pictures, heartbeats, dependencies, deploys from Actions";
   if (s.connected.has(host.provider)) return "Syncs it: deployments, logs and uptime";
   if (s.broken.has(host.provider)) return "Connection failing: fix it to sync";
   return `Syncs it once ${host.name} is connected`;
@@ -60,4 +60,7 @@ export function watchLine(host: Host, s: { connected: ReadonlySet<HostedProvider
 export const afterDeploy = (host: Host): string =>
   host.provider
     ? "After the next sync (daily, or Sync now) it's listed under Sync on Connections: tick it there, or turn on Watch new ones automatically."
-    : "When it's live, add its address to Uptime.";
+    : "When it's live, add it to Watchbell.";
+
+// Step 4 of Deploy an app: Add an app, with "Runs on" already set to this host.
+export const addAppHref = (lang: LangId, host: string): string => `/apps/add?lang=${encodeURIComponent(lang)}&host=${encodeURIComponent(host)}`;

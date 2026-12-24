@@ -12,7 +12,7 @@ const KEPT: { re: RegExp; why: string; file?: string }[] = [
   { re: /watchpost\.(?:sql\.snippets|explorer\.examples)\.v1/g, why: "browser storage keys holding the owner's snippets and examples" },
   { re: /watchpost:(?:explorer-examples|demo-cookie:v1|telegram-callback:v1|telegram-link:)/g, why: "HMAC labels and an in-page event: live cookies, Telegram buttons and link codes" },
   { re: /\$watchpost\$|watchpost_ro_read|watchpost_ro|watchpost_probe/g, why: "the read-only role already created in the owner's databases (stored DSNs), its policy and probe names" },
-  { re: /watchpost\/deps-|watchpost-lockfile/g, why: "update-PR branch prefix (open PRs, the VM runner) and the dispatch event the owner's actions repo listens for" },
+  { re: /watchpost\/deps-|watchpost-lockfile|watchpost-pictures/g, why: "update-PR branch prefix (open PRs, the VM runner) and the dispatch events the owner's actions repo listens for" },
   { re: /watchpost-console/g, why: "ai_agents client_name, the conflict key of the console's own agent row" },
   { re: /watchpost-runner/g, why: "pm2 process and folder of the VM runner already installed on the owner's VM (private edition)" },
   { re: /^Watchpost backups$/g, why: "the Drive folder made before the rename, found by name if its stored id is lost", file: "src/lib/backup/content.ts" },

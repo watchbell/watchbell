@@ -1,6 +1,7 @@
 import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeDb, limitOf, payloadOf, whereOf } from "@/lib/data/fake-db";
+import { deployments } from "@/db/schema";
 import { EMPTY_BOOK } from "@/lib/view/display-name";
 import { actionProposals } from "@/private/db/schema";
 import { type ProposalAlert, type ProposalDraft, proposalsFor } from "./proposals";
@@ -642,6 +643,45 @@ describe("readProposalFacts / readRollbackContext: when the problem started, and
     h.current = f;
     const ctx = await readRollbackContext([APP], now);
     expect(ctx.apps.get(APP)?.previousNext).toBe("vulnerable");
+  });
+  // Watchbell 1.9 (A): a failed run of an app's GitHub Actions deploy workflow is no reason for a Vercel redeploy or
+  // rollback; a failed Vercel deploy still is. The fake answers like the database would: a WHERE that skips
+  // source = 'github-actions' gets no such rows.
+  it("a failed GitHub Actions deploy gets no Vercel redeploy / rollback proposal; a failed Vercel deploy still does", async () => {
+    const GHA_APP = "723e4567-e89b-42d3-a456-426614174000";
+    const rows = [
+      { ...DEPS[0], source: "vercel" }, { ...DEPS[1], source: "vercel" },
+      { app: GHA_APP, id: "gha:acme/shop:2", sha: "abc", state: "ready", isCurrent: true, isPrevious: false, readyAt: min(20), createdAt: min(22), source: "github-actions" },
+      { app: GHA_APP, id: "gha:acme/shop:1", sha: "def", state: "ready", isCurrent: false, isPrevious: true, readyAt: min(1440), createdAt: min(1442), source: "github-actions" },
+    ];
+    const asDb = (calls: { method: string; args: unknown[] }[]) => {
+      if (!Object.keys((calls[0]?.args[0] ?? {}) as object).includes("isCurrent")) return by(calls);
+      const w = render(whereOf(calls)!);
+      const skipsActions = w.sql.includes(`"source" is distinct from`) && w.params.includes("github-actions");
+      return rows.filter((r) => !(skipsActions && r.source === "github-actions"));
+    };
+    const failed = (id: string, app: string): ProposalAlert => ({
+      ...slow, id, ruleKey: "DeploymentFailed", subject: app, title: "Deployment failed", message: "The production build failed.", resourceId: app, resourceName: "shop",
+    });
+    const alerts = [failed("a-vercel", APP), failed("a-gha", GHA_APP)];
+    h.current = fakeDb(Array.from({ length: 10 }, () => asDb));
+    const facts = await readProposalFacts(alerts, now, 30 * 60_000);
+    expect(facts.deploys.has(GHA_APP)).toBe(false);
+    expect(proposalsFor(alerts[1], facts, EMPTY_BOOK, now).map((p) => p.action)).toEqual([]);
+    expect(proposalsFor(alerts[0], facts, EMPTY_BOOK, now).map((p) => p.action)).toEqual(expect.arrayContaining(["vercel_redeploy"]));
+  });
+  // Watchbell 1.9 (A): runs of a GitHub Actions deploy workflow are history, not something a Vercel rollback can act on.
+  it("readRollbackContext ignores github-actions deployments", async () => {
+    const f = fakeDb(Array.from({ length: 6 }, () => by));
+    h.current = f;
+    await readRollbackContext([APP], now);
+    const fromDeployments = f.queries.filter((q) => q.some((c) => c.method === "from" && c.args[0] === deployments));
+    expect(fromDeployments).toHaveLength(2);
+    for (const q of fromDeployments) {
+      const where = render(whereOf(q)!);
+      expect(where.sql).toContain(`"source" is distinct from`);
+      expect(where.params).toContain("github-actions");
+    }
   });
 
   // Fix round 1. C1: the new deploy breaks the site, so the after-deploy check stores `error` with the version and

@@ -81,7 +81,16 @@ describe("DeployPicker (Hosting › Deploy an app)", () => {
     const out = render({ initialRepo: "acme/api" });
     expect(out).toContain("$5 trial");
     expect(out).toContain("Guide");
-    expect(out).toContain("Uptime checks only");
-    expect(out).toContain("When it&#x27;s live, add its address to Uptime.");
+    expect(out).toContain("Uptime, pictures, heartbeats, dependencies, deploys from Actions");
+    expect(out).not.toContain("Uptime checks only");
+  });
+  it("step 4 adds the app to Watchbell, with the language and host in the link; Vercel keeps the sync note", () => {
+    const out = render({ initialRepo: "acme/api" });
+    expect(out).toContain("When it&#x27;s live, add it to Watchbell");
+    expect(out).toContain('href="/apps/add?lang=python&amp;host=render"');
+    expect(out).toContain("Add Python app to Watchbell");
+    const vercel = render();
+    expect(vercel).not.toContain("add it to Watchbell");
+    expect(vercel).toContain("After the next sync");
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  depsFromManifest, directNames, isPackageName, isVersion, MAX_DEPS, minVersion, parseBunLock, parseLockfile, parseManifest, parsePackageLock, parsePnpmLock,
+  depsFromManifest, directNames, isApproximate, isPackageName, LOCKFILES, skippedCount, isVersion, MAX_DEPS, minVersion, parseBunLock, parseLockfile, parseManifest, parsePackageLock, parsePnpmLock,
   parseYarnLock, pnpmKey,
 } from "./lockfile";
 
@@ -11,34 +11,34 @@ describe("parsePackageLock", () => {
       packages: {
         "": { name: "app", version: "1.0.0", dependencies: { next: "^15.0.0" } },
         "node_modules/next": { version: "15.0.0" },
-        "node_modules/@babel/core": { version: "7.24.0", dev: true },
+        "node_modules/@babel/core": { version: "7.24.0", dev: true, ecosystem: "npm" },
         "node_modules/next/node_modules/postcss": { version: "8.4.31" },
-        "node_modules/postcss": { version: "8.4.49", dev: true },
+        "node_modules/postcss": { version: "8.4.49", dev: true, ecosystem: "npm" },
         "node_modules/my-alias": { name: "lodash", version: "4.17.20" },
         "packages/ui": { version: "0.0.0" },
         "node_modules/ui": { resolved: "packages/ui", link: true },
       },
     });
     expect(parsePackageLock(text)).toEqual([
-      { name: "@babel/core", version: "7.24.0", dev: true },
-      { name: "lodash", version: "4.17.20", dev: false },
-      { name: "next", version: "15.0.0", dev: false },
-      { name: "postcss", version: "8.4.31", dev: false },
-      { name: "postcss", version: "8.4.49", dev: true },
+      { name: "@babel/core", version: "7.24.0", dev: true, ecosystem: "npm" },
+      { name: "lodash", version: "4.17.20", dev: false, ecosystem: "npm" },
+      { name: "next", version: "15.0.0", dev: false, ecosystem: "npm" },
+      { name: "postcss", version: "8.4.31", dev: false, ecosystem: "npm" },
+      { name: "postcss", version: "8.4.49", dev: true, ecosystem: "npm" },
     ]);
   });
 
   it("v1: walks the nested tree", () => {
-    const text = JSON.stringify({ lockfileVersion: 1, dependencies: { a: { version: "1.0.0", dependencies: { b: { version: "2.0.0", dev: true } } } } });
-    expect(parsePackageLock(text)).toEqual([{ name: "a", version: "1.0.0", dev: false }, { name: "b", version: "2.0.0", dev: true }]);
+    const text = JSON.stringify({ lockfileVersion: 1, dependencies: { a: { version: "1.0.0", dependencies: { b: { version: "2.0.0", dev: true, ecosystem: "npm" } } } } });
+    expect(parsePackageLock(text)).toEqual([{ name: "a", version: "1.0.0", dev: false, ecosystem: "npm" }, { name: "b", version: "2.0.0", dev: true, ecosystem: "npm" }]);
   });
 
   it("a package counted as runtime anywhere is runtime; junk and non-versions are dropped; not JSON → null", () => {
     const text = JSON.stringify({ packages: {
-      "node_modules/a": { version: "1.0.0", dev: true }, "node_modules/x/node_modules/a": { version: "1.0.0" },
+      "node_modules/a": { version: "1.0.0", dev: true, ecosystem: "npm" }, "node_modules/x/node_modules/a": { version: "1.0.0" },
       "node_modules/git-dep": { version: "git+https://example.com/x.git" }, "node_modules/BAD NAME": { version: "1.0.0" },
     } });
-    expect(parsePackageLock(text)).toEqual([{ name: "a", version: "1.0.0", dev: false }]);
+    expect(parsePackageLock(text)).toEqual([{ name: "a", version: "1.0.0", dev: false, ecosystem: "npm" }]);
     expect(parsePackageLock("{nope")).toBeNull();
     expect(parsePackageLock("[]")).toBeNull();
     expect(parsePackageLock("{}")).toBeNull();
@@ -60,9 +60,9 @@ describe("pnpm-lock.yaml", () => {
       "packages:", "", "  next@16.0.0:", "    resolution: {integrity: sha512-x}", "", "  '@next/env@16.0.0':", "    resolution: {integrity: sha512-y}", "",
       "snapshots:", "", "  next@16.0.0(react@19.0.0):", "    dependencies:", "      '@next/env': 16.0.0",
     ].join("\n");
-    expect(parsePnpmLock(v9)).toEqual([{ name: "@next/env", version: "16.0.0", dev: false }, { name: "next", version: "16.0.0", dev: false }]);
+    expect(parsePnpmLock(v9)).toEqual([{ name: "@next/env", version: "16.0.0", dev: false, ecosystem: "npm" }, { name: "next", version: "16.0.0", dev: false, ecosystem: "npm" }]);
     const v6 = ["lockfileVersion: '6.0'", "packages:", "  /vitest@1.0.0:", "    resolution: {integrity: sha512-z}", "    dev: true", "  /zod@3.22.0:", "    dev: false"].join("\r\n");
-    expect(parsePnpmLock(v6)).toEqual([{ name: "vitest", version: "1.0.0", dev: true }, { name: "zod", version: "3.22.0", dev: false }]);
+    expect(parsePnpmLock(v6)).toEqual([{ name: "vitest", version: "1.0.0", dev: true, ecosystem: "npm" }, { name: "zod", version: "3.22.0", dev: false, ecosystem: "npm" }]);
     expect(parsePnpmLock("packages:\n  a@1.0.0:\n")).toBeNull();
   });
 });
@@ -74,12 +74,12 @@ describe("yarn.lock", () => {
       '"@babel/code-frame@^7.0.0", "@babel/code-frame@^7.10.4":', '  version "7.12.13"', '  resolved "https://registry.yarnpkg.com/x"', "",
       "lodash@^4.17.0:", '  version "4.17.20"',
     ].join("\n");
-    expect(parseYarnLock(v1)).toEqual([{ name: "@babel/code-frame", version: "7.12.13", dev: false }, { name: "lodash", version: "4.17.20", dev: false }]);
+    expect(parseYarnLock(v1)).toEqual([{ name: "@babel/code-frame", version: "7.12.13", dev: false, ecosystem: "npm" }, { name: "lodash", version: "4.17.20", dev: false, ecosystem: "npm" }]);
     const berry = [
       "__metadata:", "  version: 8", "", '"next@npm:16.0.0":', "  version: 16.0.0", '  resolution: "next@npm:16.0.0"', "",
       '"app@workspace:.":', "  version: 0.0.0-use.local",
     ].join("\n");
-    expect(parseYarnLock(berry)).toEqual([{ name: "next", version: "16.0.0", dev: false }]);
+    expect(parseYarnLock(berry)).toEqual([{ name: "next", version: "16.0.0", dev: false, ecosystem: "npm" }]);
     expect(parseYarnLock("")).toBeNull();
   });
 });
@@ -94,7 +94,7 @@ describe("bun.lock", () => {
     "@scope/x": ["@scope/x@1.2.3", "", {}, "sha512-b"],
   },
 }`;
-    expect(parseBunLock(text)).toEqual([{ name: "@scope/x", version: "1.2.3", dev: false }, { name: "next", version: "16.0.0", dev: false }]);
+    expect(parseBunLock(text)).toEqual([{ name: "@scope/x", version: "1.2.3", dev: false, ecosystem: "npm" }, { name: "next", version: "16.0.0", dev: false, ecosystem: "npm" }]);
     expect(parseBunLock("not json")).toBeNull();
   });
 });
@@ -113,7 +113,7 @@ describe("package.json fallback", () => {
   it("lists the manifest's dependencies (dev marked) and its direct names", () => {
     const m = parseManifest(JSON.stringify({ dependencies: { next: "^16.0.0", odd: "latest" }, devDependencies: { vitest: "~3.1.0" }, optionalDependencies: { fsevents: "2.3.3" } }))!;
     expect(depsFromManifest(m)).toEqual([
-      { name: "fsevents", version: "2.3.3", dev: false }, { name: "next", version: "16.0.0", dev: false }, { name: "vitest", version: "3.1.0", dev: true },
+      { name: "fsevents", version: "2.3.3", dev: false, ecosystem: "npm" }, { name: "next", version: "16.0.0", dev: false, ecosystem: "npm" }, { name: "vitest", version: "3.1.0", dev: true, ecosystem: "npm" },
     ]);
     expect([...directNames(m)].sort()).toEqual(["fsevents", "next", "odd", "vitest"]);
     expect(directNames(null).size).toBe(0);
@@ -136,7 +136,28 @@ describe("guards", () => {
   });
 
   it("parseLockfile dispatches by kind", () => {
-    expect(parseLockfile("npm", JSON.stringify({ packages: { "node_modules/a": { version: "1.0.0" } } }))).toEqual([{ name: "a", version: "1.0.0", dev: false }]);
-    expect(parseLockfile("yarn", 'a@^1:\n  version "1.0.0"')).toEqual([{ name: "a", version: "1.0.0", dev: false }]);
+    expect(parseLockfile("npm", JSON.stringify({ packages: { "node_modules/a": { version: "1.0.0" } } }))).toEqual([{ name: "a", version: "1.0.0", dev: false, ecosystem: "npm" }]);
+    expect(parseLockfile("yarn", 'a@^1:\n  version "1.0.0"')).toEqual([{ name: "a", version: "1.0.0", dev: false, ecosystem: "npm" }]);
+  });
+});
+
+
+describe("other ecosystems through parseLockfile", () => {
+  it("registers the new lockfile names", () => {
+    const names = LOCKFILES.map((l) => l.path);
+    for (const n of ["composer.lock", "go.mod", "poetry.lock", "uv.lock", "Pipfile.lock", "requirements.txt", "gradle.lockfile", "pom.xml", "Cargo.lock"]) expect(names).toContain(n);
+  });
+  it("dispatches and tags the ecosystem", () => {
+    expect(parseLockfile("gomod", "module m\nrequire golang.org/x/net v0.17.0\n")).toEqual([{ name: "golang.org/x/net", version: "v0.17.0", dev: false, ecosystem: "Go" }]);
+    expect(parseLockfile("requirements", "jinja2==3.1.2\nfastapi>=0.1\n")).toHaveLength(1);
+    expect(parseLockfile("cargo", "nonsense")).toBeNull();
+  });
+  it("isApproximate and skippedCount", () => {
+    expect(isApproximate("pom", "<project/>")).toBe(true);
+    expect(isApproximate("requirements", "a==1.0\nb>=2\n")).toBe(true);
+    expect(isApproximate("requirements", "a==1.0\n")).toBe(false);
+    expect(isApproximate("npm", "{}")).toBe(false);
+    expect(skippedCount("requirements", "a==1.0\nb>=2\n")).toBe(1);
+    expect(skippedCount("npm", "{}")).toBe(0);
   });
 });

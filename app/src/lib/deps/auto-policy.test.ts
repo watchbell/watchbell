@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { autoPick, effectiveDeps, installedOf, overlappingPr, prDir, prPackages, sameMajor, STALE_NOTE } from "./auto-policy";
 import type { Upgrade } from "./plan";
+import type { Dep } from "./lockfile";
 
 const up = (o: Partial<Upgrade>): Upgrade => ({ package: "next", to: "15.0.5", vulnIds: ["GHSA-x"], cves: [], severity: "critical", ...o });
 
@@ -76,15 +77,15 @@ describe("effectiveDeps (stale lockfile)", () => {
   const manifest = { dependencies: { next: "16.3.8", react: "^19.0.0" }, devDependencies: { vitest: "^3.0.0" }, optionalDependencies: {} };
   it("a direct package whose range no longer allows the lockfile's version is read at the range's minimum", () => {
     const r = effectiveDeps([
-      { name: "next", version: "16.2.10", dev: false }, { name: "react", version: "19.1.0", dev: false }, { name: "vitest", version: "2.1.0", dev: true },
-      { name: "lodash", version: "4.17.0", dev: false },
+      { name: "next", version: "16.2.10", dev: false, ecosystem: "npm" }, { name: "react", version: "19.1.0", dev: false, ecosystem: "npm" }, { name: "vitest", version: "2.1.0", dev: true, ecosystem: "npm" },
+      { name: "lodash", version: "4.17.0", dev: false, ecosystem: "npm" },
     ], manifest);
     expect(r.stale).toEqual(["next", "vitest"]);
-    expect(r.deps).toEqual(expect.arrayContaining([{ name: "next", version: "16.3.8", dev: false }, { name: "vitest", version: "3.0.0", dev: true }, { name: "react", version: "19.1.0", dev: false }, { name: "lodash", version: "4.17.0", dev: false }]));
+    expect(r.deps).toEqual(expect.arrayContaining([{ name: "next", version: "16.3.8", dev: false, ecosystem: "npm" }, { name: "vitest", version: "3.0.0", dev: true, ecosystem: "npm" }, { name: "react", version: "19.1.0", dev: false, ecosystem: "npm" }, { name: "lodash", version: "4.17.0", dev: false, ecosystem: "npm" }]));
     expect(r.deps.filter((d) => d.name === "next")).toHaveLength(1);
   });
   it("leaves it when any copy satisfies the range, or there is no manifest", () => {
-    const deps = [{ name: "next", version: "16.2.10", dev: false }, { name: "next", version: "16.3.9", dev: false }];
+    const deps: Dep[] = [{ name: "next", version: "16.2.10", dev: false, ecosystem: "npm" }, { name: "next", version: "16.3.9", dev: false, ecosystem: "npm" }];
     expect(effectiveDeps(deps, manifest).stale).toEqual([]);
     expect(effectiveDeps(deps, null)).toEqual({ deps, stale: [] });
     expect(STALE_NOTE(["next"])).toBe("Lockfile tertinggal — jalankan npm install (next).");

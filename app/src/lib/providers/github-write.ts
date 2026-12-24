@@ -1,14 +1,16 @@
 import { z } from "zod";
 import { FIX_EVENT, type FixPayload } from "@/lib/deps/actions-lockfile";
 import { isOwnBranch } from "@/lib/deps/bump";
-import { isFullName, isGitRef, repoPath } from "./github";
+import { isFullName, isGitRef, repoPath, workflowFile } from "./github";
 import type { Failure, FetchOpts, Result } from "./http";
 
 // Stage 9 slice 5: the ONLY GitHub writes in the console, with the separate "GitHub (PR write)" token (a fine-grained
-// token with Contents and Pull requests: Read and write on chosen repositories). They run only from an approved office
-// proposal ("Open package update PR"): read the base branch's head and package.json (the app's Vercel production branch
-// when the repository has it, else the default branch; Watchbell 1.2.1), create a new watchpost/deps-… branch, commit
-// the edited package.json there, open a pull request into the base branch. Every write names a watchpost/deps-… branch that
+// token with Contents and Pull requests: Read and write on chosen repositories; Watchbell 1.9 adds optional Actions: Read
+// and write for dispatchWorkflow, whose one read, workflowState, only asks whether the token may use Actions). The PR
+// writes run only from an approved office proposal ("Open package update PR"): read the base branch's head and
+// package.json (the app's Vercel production branch when the repository has it, else the default branch; Watchbell
+// 1.2.1), create a new watchpost/deps-… branch, commit the edited package.json there, open a pull request into the base
+// branch. Every write names a watchpost/deps-… branch that
 // isn't the default branch (isOwnBranch), checked here before any request is sent: nothing is ever pushed to the
 // default branch.
 
@@ -307,6 +309,35 @@ export async function dispatchLockfileFix(token: string, actionsRepo: string, pa
   if (!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(actionsRepo)) return badRepo;
   const r = await call("POST", `/repos/${actionsRepo}/dispatches`, token, { event_type: FIX_EVENT, client_payload: payload }, opts);
   return r.ok ? { ok: true, data: true } : r;
+}
+
+// Watchbell 1.9 (B): start an app's deploy workflow on a branch (workflow_dispatch), with the PR-write token, which then
+// needs Actions: Read and write. 204 = accepted; the run itself shows up in the workflow's runs a few seconds later.
+// A 403 is answered with the line the Deployments tab shows (DEPLOY_WHY), never with the token.
+export const DEPLOY_WHY = "To deploy from Watchbell, give the PR-write token Actions: Read and write";
+const badWorkflow: Failure = { ok: false, kind: "format", error: "That isn't a repository, workflow file or branch the console may start." };
+const actionsUrl = (fullName: string, base: string) => `/repos/${repoPath(fullName)}/actions/workflows/${encodeURIComponent(base)}`;
+
+export async function dispatchWorkflow(token: string, fullName: string, file: string, ref: string, opts: FetchOpts = {}): Promise<Result<true>> {
+  const base = workflowFile(file);
+  if (!isFullName(fullName) || !base || !isGitRef(ref)) return badWorkflow;
+  const r = await call("POST", `${actionsUrl(fullName, base)}/dispatches`, token, { ref }, opts);
+  if (r.ok) return { ok: true, data: true };
+  if (r.kind === "scope") return { ...r, error: DEPLOY_WHY };
+  // 422: the branch doesn't exist, or the workflow file on it has no workflow_dispatch trigger.
+  if (r.status === 422) return { ...r, error: "GitHub didn't start the workflow (422): the branch may not exist, or its copy of the workflow has no workflow_dispatch trigger." };
+  return r;
+}
+
+// The workflow as the PR-write token sees it ("active", "disabled_manually", …): a 403 here means the token has no
+// Actions permission on the repository, so the Deploy button isn't offered (deployState).
+export async function workflowState(token: string, fullName: string, file: string, opts: FetchOpts = {}): Promise<Result<string>> {
+  const base = workflowFile(file);
+  if (!isFullName(fullName) || !base) return badWorkflow;
+  const r = await call("GET", actionsUrl(fullName, base), token, undefined, opts);
+  if (!r.ok) return r.kind === "scope" ? { ...r, error: DEPLOY_WHY } : r;
+  const p = z.object({ state: z.string() }).safeParse(r.data);
+  return p.success ? { ok: true, data: p.data.state } : fmt("the workflow");
 }
 
 // Owner 2a (1.8.8): Watchbell deletes its own watchpost/deps-… branch when it won't open a PR for it. Refused before

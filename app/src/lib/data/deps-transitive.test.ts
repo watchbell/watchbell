@@ -17,7 +17,7 @@ vi.mock("./sections-db", () => ({ pausedSections: h.paused }));
 
 import { DEPS_COPY } from "@/lib/copy/edition";
 import { NEED_WRITE_TOKEN } from "./deps-pr";
-import { PENDING_KEY, requestTransitiveFix } from "./deps-transitive";
+import { openTransitiveVulns, PENDING_KEY, requestTransitiveFix, transitiveView } from "./deps-transitive";
 
 const APP = "22222222-2222-4222-8222-222222222222";
 const REPO = "33333333-3333-4333-8333-333333333333";
@@ -30,7 +30,7 @@ const vuln = (pkg: string, o: Record<string, unknown> = {}) =>
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const lockV = (version: number) => JSON.stringify({ lockfileVersion: version, packages: { "": {} } });
 
-function github(o: { pulls?: unknown[]; lock?: string; branchExists?: boolean; dispatch?: number } = {}) {
+function github(o: { pulls?: unknown[]; lock?: string; manifest?: string; branchExists?: boolean; dispatch?: number } = {}) {
   const seen: { url: string; method: string; body: Record<string, unknown> | null }[] = [];
   const fetch = (async (url: string, init: RequestInit) => {
     const method = String(init.method ?? "GET");
@@ -40,6 +40,7 @@ function github(o: { pulls?: unknown[]; lock?: string; branchExists?: boolean; d
     if (method === "GET" && u.pathname === "/repos/acme/acme-notes/git/ref/heads/main") return json({ object: { sha: SHA } });
     if (method === "GET" && u.pathname.startsWith("/repos/acme/acme-notes/git/ref/heads/")) return o.branchExists ? json({ object: { sha: "b".repeat(40) } }) : json({}, 404);
     if (method === "GET" && u.pathname === "/repos/acme/acme-notes/contents/package-lock.json") return new Response(o.lock ?? lockV(3), { status: 200 });
+    if (method === "GET" && u.pathname === "/repos/acme/acme-notes/contents/package.json" && o.manifest) return json({ sha: "m".repeat(40), encoding: "base64", content: Buffer.from(o.manifest).toString("base64") });
     if (method === "GET" && u.pathname === "/repos/acme/acme-notes/pulls") return json(o.pulls ?? []);
     if (method === "POST" && u.pathname === "/repos/acme/actions/dispatches") return new Response(null, { status: o.dispatch ?? 204 });
     return json({}, 500);
@@ -71,6 +72,21 @@ describe("requestTransitiveFix (1.8.8)", () => {
     const upsert = w.calls.find((c) => c.method === "onConflictDoUpdate")?.args[0] as { set: { value: unknown } };
     expect(sqlOf(upsert.set.value).sql).toContain("||");
     expect(JSON.stringify(sqlOf(upsert.set.value).params)).toContain(`acme/acme-notes#${String(d.body!.client_payload && (d.body!.client_payload as { branch: string }).branch)}`);
+  });
+
+  // 15 Dec 2026: a name package.json pins with overrides can't move in a lockfile-only update (npm keeps the override).
+  it("leaves out names pinned by overrides in package.json, and refuses when nothing is left", async () => {
+    const pinned = JSON.stringify({ overrides: { minimatch: "10.2.3" } });
+    h.current = fakeDb([[writeAcc], [link], [], [vuln("minimatch")]]);
+    const g = github({ manifest: pinned });
+    expect(await requestTransitiveFix(APP, REPO, { fetch: g.fetch })).toEqual({
+      ok: false, error: "minimatch is pinned by \"overrides\" in package.json, so a lockfile update can't move it. Change the override there.",
+    });
+    expect(dispatched(g)).toHaveLength(0);
+    h.current = fakeDb([[writeAcc], [link], [], [vuln("minimatch"), vuln("glob")]], CLAIMED);
+    const g2 = github({ manifest: pinned });
+    expect(await requestTransitiveFix(APP, REPO, { fetch: g2.fetch })).toMatchObject({ ok: true, names: ["glob"] });
+    expect(dispatched(g2)[0].body).toMatchObject({ client_payload: { packages: "glob" } });
   });
 
   it("refuses a second request while one waits (Review Focus 3)", async () => {
@@ -219,5 +235,28 @@ describe("requestTransitiveFix, 1.8.8 deferred minors (1.8.10)", () => {
     const g = github();
     expect(await requestTransitiveFix(APP, REPO, { fetch: g.fetch })).toEqual({ ok: false, error: "This app is gone from its provider." });
     expect(dispatched(g)).toEqual([]);
+  });
+});
+
+// Watchbell 1.9: the transitive fix updates package-lock.json, so only npm advisories count.
+describe("non-npm advisories (1.9)", () => {
+  it("openTransitiveVulns reads npm rows only", async () => {
+    const f = fakeDb([[vuln("ws")]]);
+    h.current = f;
+    await openTransitiveVulns(REPO);
+    const where = f.queries[0].find((c) => c.method === "where")!.args[0];
+    const q = sqlOf(where);
+    expect(q.sql).toContain('"ecosystem" = $');
+    expect(q.params).toContain("npm");
+  });
+
+  it("the card's count leaves out a PyPI package that happens to have an npm-like name", async () => {
+    h.current = fakeDb([]);
+    const base = { lockfilePath: "package-lock.json", writeConnected: true, repo: { id: REPO, fullName: "acme/acme-notes" } };
+    const py = await transitiveView(APP, { ...base, vulns: [{ ...vuln("requests"), severity: "high" as const, ecosystem: "PyPI" as const }] });
+    expect(py.fixable).toBe(0);
+    h.current = fakeDb([]);
+    const npm = await transitiveView(APP, { ...base, vulns: [{ ...vuln("ws"), severity: "high" as const, ecosystem: "npm" as const }] });
+    expect(npm.fixable).toBe(1);
   });
 });

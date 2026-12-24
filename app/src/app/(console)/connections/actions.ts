@@ -134,6 +134,9 @@ export async function retestAccount(accountId: string): Promise<ActionResult> {
 
 export async function removeAccount(accountId: string): Promise<ActionResult> {
   return runGuarded("owner", async (): Promise<ActionResult> => {
+    // The built-in account holds the apps added by address; they are removed one by one, not through it.
+    const [current] = await db().select({ provider: accounts.provider }).from(accounts).where(eq(accounts.id, accountId)).limit(1);
+    if (current?.provider === "manual") return { ok: false, error: "This account holds the apps added by address; remove those apps instead." };
     const deleted = await db().delete(accounts).where(eq(accounts.id, accountId)).returning({ provider: accounts.provider, label: accounts.label });
     revalidatePath("/connections");
     // Its resources go with it (cascade): every cached list may have shown one (perf P3).

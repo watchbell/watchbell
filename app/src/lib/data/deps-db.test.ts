@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { dependencyScans, dependencyVulns } from "@/db/schema";
+import { dependencyScans, dependencyVulns, settings } from "@/db/schema";
 import { fakeDb, payloadOf } from "@/lib/data/fake-db";
 
 const h = vi.hoisted(() => ({ current: null as null | { db: () => unknown } }));
@@ -15,7 +15,7 @@ const PKG_SHA = "2".repeat(40);
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const lockfile = JSON.stringify({ lockfileVersion: 3, packages: { "": {}, "node_modules/next": { version: "15.0.0" }, "node_modules/vite": { version: "5.0.0", dev: true } } });
 
-function net(over: { osv?: () => Response; dependabot?: () => Response } = {}) {
+function net(over: { osv?: () => Response; dependabot?: () => Response; pkg?: Record<string, unknown> } = {}) {
   const seen: { url: string; method: string }[] = [];
   const fetch = (async (url: string, init: RequestInit) => {
     const method = String(init.method ?? "GET");
@@ -23,7 +23,7 @@ function net(over: { osv?: () => Response; dependabot?: () => Response } = {}) {
     const u = new URL(url);
     if (u.hostname === "api.github.com") {
       if (u.pathname.endsWith("/contents/")) return json([{ name: "package.json", type: "file", sha: PKG_SHA, size: 100 }, { name: "package-lock.json", type: "file", sha: LOCK_SHA, size: 1000 }]);
-      if (u.pathname.endsWith("/contents/package.json")) return new Response(JSON.stringify({ dependencies: { next: "^15.0.0" }, devDependencies: { vite: "^5.0.0" } }), { status: 200 });
+      if (u.pathname.endsWith("/contents/package.json")) return new Response(JSON.stringify(over.pkg ?? { dependencies: { next: "^15.0.0" }, devDependencies: { vite: "^5.0.0" } }), { status: 200 });
       if (u.pathname.endsWith("/contents/package-lock.json")) return new Response(lockfile, { status: 200 });
       if (u.pathname.endsWith("/dependabot/alerts")) return over.dependabot?.() ?? json({ message: "Resource not accessible" }, 403);
     }
@@ -64,6 +64,20 @@ describe("scanRepo", () => {
     const scan = f.writes.find((w) => w.kind === "insert" && w.table === dependencyScans)!;
     expect(payloadOf(scan.calls)).toMatchObject({ lockfilePath: "package-lock.json", lockfileSha: LOCK_SHA, packageCount: 2, error: null });
     expect(String(payloadOf(scan.calls)?.note)).toContain("Dependabot alerts aren't readable");
+  });
+
+  // 15 Dec 2026: the names package.json pins with "overrides" are kept per repository, so the card can leave them out of
+  // the transitive fix (a lockfile update can't move them).
+  it("remembers the names package.json pins with overrides, per repository (none: an empty list)", async () => {
+    const f = fakeDb([[], []]);
+    h.current = f;
+    await scanRepo("github_pat_TEST", REPO, Date.now() + 30_000, { fetch: net({ pkg: { dependencies: { next: "^15.0.0" }, overrides: { minimatch: "11.0.13" } } }).fetch });
+    const pins = f.writes.find((w) => w.kind === "insert" && w.table === settings)!;
+    expect(payloadOf(pins.calls)).toEqual({ key: "deps.overridePins", value: { [REPO.id]: ["minimatch"] } });
+    const g = fakeDb([[], []]);
+    h.current = g;
+    await scanRepo("github_pat_TEST", REPO, Date.now() + 30_000, { fetch: net().fetch });
+    expect(payloadOf(g.writes.find((w) => w.kind === "insert" && w.table === settings)!.calls)).toEqual({ key: "deps.overridePins", value: { [REPO.id]: [] } });
   });
 
   it("an OSV failure records the error and changes no advisory row (fail closed)", async () => {
@@ -483,5 +497,149 @@ describe("fixableApps", () => {
     h.current = f;
     expect(await fixableApps([APP])).toEqual(new Map([[APP, REPO.id]]));
     expect(f.queries).toHaveLength(2);
+  });
+});
+
+// Watchbell 1.9 (stage 2): other languages. Each ecosystem's most exact file is read and queried in its own OSV
+// ecosystem; a repository with both package.json and composer.lock scans both.
+describe("scanRepo, other ecosystems", () => {
+  const COMPOSER_SHA = "5".repeat(40);
+  const POM_SHA = "6".repeat(40);
+  const composer = JSON.stringify({ packages: [{ name: "guzzlehttp/guzzle", version: "7.0.0" }], "packages-dev": [{ name: "phpunit/phpunit", version: "v10.0.0" }] });
+  const pom = `<project><dependencies><dependency><groupId>org.apache.logging.log4j</groupId><artifactId>log4j-core</artifactId><version>2.14.1</version></dependency></dependencies></project>`;
+  const advisoryOf: Record<string, unknown> = {
+    "GHSA-f82v-jwr5-mffw": { id: "GHSA-f82v-jwr5-mffw", aliases: [], summary: "Next.js bypass", database_specific: { severity: "CRITICAL" },
+      affected: [{ package: { name: "next", ecosystem: "npm" }, ranges: [{ type: "SEMVER", events: [{ introduced: "15.0.0" }, { fixed: "15.2.3" }] }] }] },
+    "GHSA-guzz-aaaa-bbbb": { id: "GHSA-guzz-aaaa-bbbb", aliases: ["CVE-2022-31090"], summary: "Guzzle leaks", database_specific: { severity: "HIGH" },
+      affected: [{ package: { name: "guzzlehttp/guzzle", ecosystem: "Packagist" }, ranges: [{ type: "ECOSYSTEM", events: [{ introduced: "7.0.0" }, { fixed: "7.4.5" }] }] }] },
+    "GHSA-jfh8-c2jp-5v3q": { id: "GHSA-jfh8-c2jp-5v3q", aliases: ["CVE-2021-44228"], summary: "Log4Shell", database_specific: { severity: "CRITICAL" },
+      affected: [{ package: { name: "org.apache.logging.log4j:log4j-core", ecosystem: "Maven" }, ranges: [{ type: "ECOSYSTEM", events: [{ introduced: "2.0" }, { fixed: "2.15.0" }] }] }] },
+  };
+  const idsFor: Record<string, string[]> = { "npm:next": ["GHSA-f82v-jwr5-mffw"], "Packagist:guzzlehttp/guzzle": ["GHSA-guzz-aaaa-bbbb"], "Maven:org.apache.logging.log4j:log4j-core": ["GHSA-jfh8-c2jp-5v3q"] };
+  function world(files: { name: string; sha: string; body: string }[]) {
+    const queries: { package: { name: string; ecosystem: string }; version: string }[] = [];
+    const fetch = (async (url: string, init: RequestInit) => {
+      const u = new URL(url);
+      if (u.hostname === "api.github.com") {
+        if (u.pathname.endsWith("/contents/")) return json(files.map((f) => ({ name: f.name, type: "file", sha: f.sha, size: f.body.length })));
+        const f = files.find((x) => u.pathname.endsWith(`/contents/${x.name}`));
+        if (f) return new Response(f.body, { status: 200 });
+        if (u.pathname.endsWith("/dependabot/alerts")) return json({ message: "Resource not accessible" }, 403);
+      }
+      if (url === "https://api.osv.dev/v1/querybatch") {
+        const q = JSON.parse(String(init.body)).queries as typeof queries;
+        queries.push(...q);
+        return json({ results: q.map((x) => ({ vulns: (idsFor[`${x.package.ecosystem}:${x.package.name}`] ?? []).map((id) => ({ id })) })) });
+      }
+      if (url.startsWith("https://api.osv.dev/v1/vulns/")) return json(advisoryOf[decodeURIComponent(url.slice("https://api.osv.dev/v1/vulns/".length))] ?? {});
+      return json({}, 500);
+    }) as unknown as typeof globalThis.fetch;
+    return { fetch, queries };
+  }
+
+  it("scanRepo reads composer.lock and package.json side by side", async () => {
+    const f = fakeDb([[], []]);
+    h.current = f;
+    const w = world([
+      { name: "package.json", sha: PKG_SHA, body: JSON.stringify({ dependencies: { next: "^15.0.0" } }) },
+      { name: "composer.lock", sha: COMPOSER_SHA, body: composer },
+    ]);
+    expect(await scanRepo("github_pat_TEST", REPO, Date.now() + 30_000, { fetch: w.fetch })).toMatchObject({ status: "scanned", packages: 3 });
+    expect(w.queries.map((q) => q.package.ecosystem).sort()).toEqual(["Packagist", "Packagist", "npm"]);
+    const insert = f.writes.find((wr) => wr.kind === "insert" && wr.table === dependencyVulns)!;
+    const rows = payloadOf(insert.calls) as unknown as Record<string, unknown>[];
+    expect(rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ package: "next", ecosystem: "npm", file: "package.json", fixedVersion: "15.2.3", direct: true }),
+      expect.objectContaining({ package: "guzzlehttp/guzzle", installedVersion: "7.0.0", ecosystem: "Packagist", file: "composer.lock", fixedVersion: "7.4.5", severity: "high", direct: false }),
+    ]));
+    const scan = payloadOf(f.writes.find((wr) => wr.kind === "insert" && wr.table === dependencyScans)!.calls)!;
+    expect(scan).toMatchObject({ lockfilePath: "package.json", packageCount: 3 });
+    expect(String(scan.note)).toContain("package.json");
+    expect(String(scan.note)).toContain("composer.lock");
+    // Both files are in the scan key: a change to either scans again.
+    expect(String(scan.lockfileSha)).toContain(PKG_SHA);
+    expect(String(scan.lockfileSha)).toContain(COMPOSER_SHA);
+  });
+
+  it("a pom.xml scan says approximate", async () => {
+    const f = fakeDb([[], []]);
+    h.current = f;
+    const w = world([{ name: "pom.xml", sha: POM_SHA, body: pom }]);
+    expect(await scanRepo("github_pat_TEST", REPO, Date.now() + 30_000, { fetch: w.fetch })).toMatchObject({ status: "scanned", packages: 1 });
+    const scan = payloadOf(f.writes.find((wr) => wr.kind === "insert" && wr.table === dependencyScans)!.calls)!;
+    expect(scan).toMatchObject({ lockfilePath: "pom.xml", lockfileSha: POM_SHA, packageCount: 1 });
+    expect(String(scan.note)).toContain("versions come from pom.xml");
+    expect(String(scan.note)).toContain("approximate");
+    const rows = payloadOf(f.writes.find((wr) => wr.kind === "insert" && wr.table === dependencyVulns)!.calls) as unknown as Record<string, unknown>[];
+    expect(rows).toEqual([expect.objectContaining({ package: "org.apache.logging.log4j:log4j-core", ecosystem: "Maven", file: "pom.xml", fixedVersion: "2.15.0" })]);
+  });
+
+  it("the approximate note survives the 300-character clip behind a long branch note", async () => {
+    const f = fakeDb([[], []]);
+    h.current = f;
+    const branch = `release/${"x".repeat(180)}`;
+    const w = world([{ name: "pom.xml", sha: POM_SHA, body: pom }]);
+    const fetch = (async (url: string, init: RequestInit) =>
+      new URL(url).pathname.includes("/git/ref/heads/") ? json({ object: { sha: "9".repeat(40) } }) : w.fetch(url, init)) as unknown as typeof globalThis.fetch;
+    expect(await scanRepo("github_pat_TEST", { ...REPO, prodBranch: branch }, Date.now() + 30_000, { fetch })).toMatchObject({ status: "scanned" });
+    const note = String(payloadOf(f.writes.find((wr) => wr.kind === "insert" && wr.table === dependencyScans)!.calls)!.note);
+    expect(note.length).toBeLessThanOrEqual(300);
+    expect(note).toContain("approximate");
+  });
+
+  it("a lockfile is preferred over a manifest of the same ecosystem (gradle.lockfile over pom.xml)", async () => {
+    const f = fakeDb([[], []]);
+    h.current = f;
+    const w = world([
+      { name: "pom.xml", sha: POM_SHA, body: pom },
+      { name: "gradle.lockfile", sha: "7".repeat(40), body: "org.apache.logging.log4j:log4j-core:2.17.1=runtimeClasspath\nempty=\n" },
+    ]);
+    await scanRepo("github_pat_TEST", REPO, Date.now() + 30_000, { fetch: w.fetch });
+    expect(w.queries).toEqual([{ package: { name: "org.apache.logging.log4j:log4j-core", ecosystem: "Maven" }, version: "2.17.1" }]);
+    const scan = payloadOf(f.writes.find((wr) => wr.kind === "insert" && wr.table === dependencyScans)!.calls)!;
+    expect(String(scan.note)).not.toContain("approximate");
+  });
+
+  it("an unreadable file of one ecosystem keeps that ecosystem's open rows (not resolved)", async () => {
+    const open = [{ id: "row-guzzle", ecosystem: "Packagist", package: "guzzlehttp/guzzle", installedVersion: "7.0.0", vulnId: "GHSA-guzz-aaaa-bbbb", severity: "high", fixedVersion: "7.4.5", summary: "", aliases: [], dev: false, direct: false, source: "osv" }];
+    const f = fakeDb([[], open]);
+    h.current = f;
+    const w = world([
+      { name: "package.json", sha: PKG_SHA, body: JSON.stringify({ dependencies: { next: "^15.0.0" } }) },
+      { name: "composer.lock", sha: COMPOSER_SHA, body: "not json" },
+    ]);
+    expect(await scanRepo("github_pat_TEST", REPO, Date.now() + 30_000, { fetch: w.fetch })).toMatchObject({ status: "scanned" });
+    const resolves = f.writes.filter((wr) => wr.kind === "update" && wr.table === dependencyVulns && "resolvedAt" in (payloadOf(wr.calls) ?? {}));
+    expect(resolves).toEqual([]);
+    const scan = payloadOf(f.writes.find((wr) => wr.kind === "insert" && wr.table === dependencyScans)!.calls)!;
+    expect(String(scan.note)).toContain("composer.lock couldn't be read");
+  });
+});
+
+// Ruling (Task 4): an app added by its address keeps its folder in meta.rootDir; the scan reads it too.
+describe("the scanned folder of an app added by address", () => {
+  it("scanDirs reads meta.rootDirectory, else meta.rootDir", async () => {
+    const R2 = "44444444-4444-4444-8444-444444444444";
+    h.current = fakeDb([[
+      { repoId: REPO.id, name: "manual", monitored: true, meta: { rootDir: "backend", url: "https://shop.example.com" } },
+      { repoId: R2, name: "vercel", monitored: true, meta: { rootDirectory: "apps/web" } },
+    ]]);
+    const dirs = await scanDirs([REPO.id, R2]);
+    expect(dirs.get(REPO.id)?.dir).toBe("backend");
+    expect(dirs.get(R2)?.dir).toBe("apps/web");
+  });
+
+  it("Scan now uses an added-by-address app's folder", async () => {
+    const key = Buffer.alloc(32, 4).toString("base64");
+    const sealed = seal("github_pat_TESTONLY_0123456789abcdef", key);
+    const acc = { id: "acc-1", provider: "github", credentialCiphertext: sealed.ciphertext, credentialIv: sealed.iv };
+    const seen: string[] = [];
+    const fetch = (async (url: string) => {
+      seen.push(url);
+      return json({ message: "Not Found" }, 404);
+    }) as unknown as typeof globalThis.fetch;
+    h.current = fakeDb([[{ app: "manual", id: REPO.id, fullName: REPO.fullName, defaultBranch: "main", goneAt: null, meta: { rootDir: "backend" } }], [acc]]);
+    await scanAppNow("22222222-2222-4222-8222-222222222222", { fetch });
+    expect(seen).toEqual(["https://api.github.com/repos/acme/acme-shop/contents/backend?ref=main"]);
   });
 });

@@ -198,6 +198,13 @@ describe("sign-in page", () => {
   it("cloud renders the magic-link form, self-host the password form", async () => {
     expect(formType(await SignInPage({ searchParams: Promise.resolve({}) }))).toBe(SignInForm);
     vi.stubEnv("WATCHPOST_MODE", "selfhost");
+    // 1.9: before the first owner, self-host sends sign-in to /setup (page.test.ts), so this install gets one first.
+    await expect(SignInPage({ searchParams: Promise.resolve({}) })).rejects.toThrow("REDIRECT /setup");
+    const [{ id }] = await db
+      .insert(localUsers)
+      .values({ email: "owner@example.com", passwordHash: await hashPassword("another long password") })
+      .returning({ id: localUsers.id });
+    await db.insert(members).values({ userId: id, email: "owner@example.com", role: "owner" });
     expect(formType(await SignInPage({ searchParams: Promise.resolve({ next: "/x" }) }))).toBe(PasswordSignInForm);
   });
 

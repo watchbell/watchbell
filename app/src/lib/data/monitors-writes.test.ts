@@ -5,9 +5,11 @@ import { fakeDb, payloadOf, whereOf } from "./fake-db";
 const h = vi.hoisted(() => ({
   current: null as null | { db: () => unknown },
   checkUrl: vi.fn(),
+  kick: vi.fn(async (..._a: unknown[]) => undefined as unknown),
 }));
 vi.mock("@/db/client", () => ({ db: () => (h.current as { db: () => unknown }).db() }));
 vi.mock("@/lib/collector/http-check", () => ({ checkUrl: h.checkUrl }));
+vi.mock("@/lib/extensions", () => ({ extensions: { pictures: { kick: h.kick } } }));
 
 import { tokenHash } from "@/lib/heartbeat-token";
 import {
@@ -34,6 +36,7 @@ const values = { url: "https://web.example.com/", expectedStatus: 200, timeoutMs
 beforeEach(() => {
   h.current = null;
   h.checkUrl.mockReset();
+  h.kick.mockReset();
 });
 
 const sqlOf = (calls: Parameters<typeof whereOf>[0]) => new PgDialect().sqlToQuery(whereOf(calls)!.getSQL() as never);
@@ -392,6 +395,28 @@ describe("checkMonitorNow", () => {
     expect(f.writes.map((w) => w.kind)).toEqual(["update", "insert", "update", "insert"]);
     expect(payloadOf(f.writes[0].calls)).toMatchObject({ state: "warn", failStreak: 1, lastStatus: 502 });
     expect(payloadOf(f.writes[3].calls)).toMatchObject({ reason: "MonitorDegraded", count: 1, message: "Monitor degraded" });
+    // One failed check (ok → warn) asks for no picture, like the collector.
+    expect(h.kick).not.toHaveBeenCalled();
+  });
+
+  // Final review M6: a Check now that takes a monitor down (into err) or brings it back asks for fresh pictures, like
+  // the collector, within a short wait (the owner is waiting on the button). A failing ask doesn't fail the check.
+  it("asks for pictures when it takes a monitor down or brings it back, within 5 s", async () => {
+    use([loaded({ state: "warn", failStreak: 2 })], [ONE]);
+    h.checkUrl.mockResolvedValue({ ok: false, statusCode: 502, latencyMs: 90, error: "HTTP 502" });
+    const t0 = Date.now();
+    expect(await checkMonitorNow("m1")).toMatchObject({ ok: true, passed: false });
+    expect(h.kick).toHaveBeenCalledTimes(1);
+    const [why, opts] = h.kick.mock.calls[0] as [string, { deadline: number }];
+    expect(why).toBe("state");
+    expect(opts.deadline - t0).toBeGreaterThanOrEqual(5_000);
+    expect(opts.deadline - Date.now()).toBeLessThanOrEqual(5_000);
+
+    use([loaded({ state: "err", failStreak: 5 })], [ONE]);
+    h.checkUrl.mockResolvedValue(pass);
+    h.kick.mockRejectedValue(new Error("github down"));
+    expect(await checkMonitorNow("m1")).toMatchObject({ ok: true, passed: true });
+    expect(h.kick).toHaveBeenCalledTimes(2);
   });
 
   it("writes compare-and-set on the last check, state, fail streak and address it read (I1)", async () => {

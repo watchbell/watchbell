@@ -41,3 +41,14 @@ describe("Applications row menu (1.2.1: no 'Arrives in stage N')", () => {
     expect(appLogsHref("a1")).toBe("/apps/a1?tab=logs");
   });
 });
+
+// Watchbell 1.9: an app added by address has no Vercel project, so no Redeploy and no Vercel request logs.
+describe("Applications row menu for an app added by address", () => {
+  it("offers Open site and Pause monitors only", () => {
+    const items = appMenuItems({ ...app, byAddress: true }, handlers());
+    expect(byLabel(items, "Redeploy")).toBeUndefined();
+    expect(byLabel(items, "View logs")).toBeUndefined();
+    expect(byLabel(items, "Open site")).toBeDefined();
+    expect(byLabel(items, "Pause monitors")).toBeDefined();
+  });
+});

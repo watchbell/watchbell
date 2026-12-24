@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { seal } from "@/lib/crypto";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { fakeDb } from "@/lib/data/fake-db";
 import type { ActionOutcome } from "@/lib/provider-actions";
 
@@ -723,5 +724,18 @@ describe("frameworkFixes (proposal facts)", () => {
     expect(await frameworkFixes([])).toEqual(new Map());
     h.current = fakeDb([[]]);
     expect(await frameworkFixes([APP])).toEqual(new Map());
+  });
+});
+
+// Watchbell 1.9: update PRs change package.json, so the planner reads npm advisories only.
+describe("the update-PR planner and other ecosystems (1.9)", () => {
+  it("reads only npm rows", async () => {
+    const f = fakeDb([[writeAcc], [vuln]]);
+    h.current = f;
+    expect(await autoBumpReady(REPO, ["critical", "high"])).toEqual({ ok: true });
+    const where = f.queries[1].find((c) => c.method === "where")!.args[0];
+    const q = new PgDialect().sqlToQuery(where as never);
+    expect(q.sql).toContain('"ecosystem" = $');
+    expect(q.params).toContain("npm");
   });
 });

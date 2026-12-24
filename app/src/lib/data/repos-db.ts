@@ -122,7 +122,7 @@ export async function repoDepsView(repo: Pick<RepoRow, "id" | "fullName">): Prom
     db().select({
       package: dependencyVulns.package, installedVersion: dependencyVulns.installedVersion, vulnId: dependencyVulns.vulnId, severity: dependencyVulns.severity,
       fixedVersion: dependencyVulns.fixedVersion, summary: dependencyVulns.summary, aliases: dependencyVulns.aliases, dev: dependencyVulns.dev, direct: dependencyVulns.direct,
-      firstSeenAt: dependencyVulns.firstSeenAt,
+      firstSeenAt: dependencyVulns.firstSeenAt, ecosystem: dependencyVulns.ecosystem, // 1.9: the card's chip and npm-only fixes
     }).from(dependencyVulns).where(and(eq(dependencyVulns.repoId, repo.id), isNull(dependencyVulns.resolvedAt))).limit(2000),
   ]);
   vulns.sort((a, b) => rank(a.severity) - rank(b.severity) || (a.package < b.package ? -1 : a.package > b.package ? 1 : 0) || (a.vulnId < b.vulnId ? -1 : 1));

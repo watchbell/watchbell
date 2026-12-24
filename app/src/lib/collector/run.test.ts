@@ -8,11 +8,13 @@ const h = vi.hoisted(() => ({
   current: null as null | { db: () => unknown },
   checkUrl: vi.fn(),
   revalidateTag: vi.fn(),
+  kick: vi.fn(),
 }));
 vi.mock("@/db/client", () => ({ db: () => (h.current as { db: () => unknown }).db() }));
 vi.mock("@/lib/data/sections-db", async (orig) => ({ ...(await orig<typeof import("@/lib/data/sections-db")>()), pausedSections: async () => new Set() }));
 vi.mock("next/cache", () => ({ revalidateTag: h.revalidateTag, updateTag: vi.fn() }));
 vi.mock("./http-check", async (orig) => ({ ...(await orig<typeof import("./http-check")>()), checkUrl: h.checkUrl }));
+vi.mock("@/lib/extensions", () => ({ extensions: { pictures: { kick: h.kick } } }));
 
 import { checkMonitorNow } from "@/lib/data/monitors-db";
 import { taskHeartbeats } from "@/lib/data/heartbeats-db";
@@ -55,6 +57,8 @@ beforeEach(() => {
   h.current = null;
   h.checkUrl.mockReset();
   h.revalidateTag.mockReset();
+  h.kick.mockReset();
+  h.kick.mockResolvedValue(undefined);
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -440,5 +444,44 @@ describe("runPostTasks (stage 5 review I10): the alert rules run last, each step
     expect(deps.digest).not.toHaveBeenCalled();
     expect(errors).toEqual(["alerts: skipped, time budget used"]);
     expect(await runPostTasks(["digest"], Date.now() + 3_000, [], deps as never)).toEqual([]);
+  });
+});
+
+// Status picture through GitHub Actions (9 Dec 2026): a state change asks the actions repository for fresh pictures.
+describe("taskChecks: status picture kick", () => {
+  // Final review I1: only going down (into err) or coming back from it asks; one failed check (ok → warn) doesn't.
+  it("asks for pictures once when a monitor went down, with the run's deadline", async () => {
+    const t = table([row("m1", { state: "warn", failStreak: 2 }), row("m2", { state: "warn", failStreak: 2 })]);
+    const f = fakeDb([() => [{ m: { ...t.byId.get("m1")! }, app }, { m: { ...t.byId.get("m2")! }, app }]], [t.update, t.update]);
+    h.current = f;
+    h.checkUrl.mockResolvedValue(fail);
+    const deadline = Date.now() + 20_000;
+    expect(await taskChecks(new Date("2026-10-12T09:01:00Z"), deadline, [], false)).toBe(2);
+    expect(h.kick).toHaveBeenCalledTimes(1);
+    expect(h.kick).toHaveBeenCalledWith("state", { deadline });
+  });
+  it("asks when a down monitor comes back", async () => {
+    const t = table([row("m1", { state: "err", failStreak: 5 })]);
+    h.current = fakeDb([() => [{ m: { ...t.byId.get("m1")! }, app }]], [t.update]);
+    h.checkUrl.mockResolvedValue({ ok: true, statusCode: 200, latencyMs: 80, error: null });
+    expect(await taskChecks(new Date("2026-10-12T09:01:00Z"), Date.now() + 20_000, [], false)).toBe(1);
+    expect(h.kick).toHaveBeenCalledTimes(1);
+  });
+  it("asks for nothing on a single failed check or no change, and a failing kick doesn't fail the checks", async () => {
+    const t = table([row("m1")]);
+    h.current = fakeDb([() => [{ m: { ...t.byId.get("m1")! }, app }]], [t.update]);
+    h.checkUrl.mockResolvedValue(fail);
+    expect(await taskChecks(new Date("2026-10-12T09:01:00Z"), Date.now() + 20_000, [], false)).toBe(1);
+    const t1 = table([row("m3")]);
+    h.current = fakeDb([() => [{ m: { ...t1.byId.get("m3")! }, app }]], [t1.update]);
+    h.checkUrl.mockResolvedValue({ ok: true, statusCode: 200, latencyMs: 80, error: null });
+    expect(await taskChecks(new Date("2026-10-12T09:01:00Z"), Date.now() + 20_000, [], false)).toBe(1);
+    expect(h.kick).not.toHaveBeenCalled();
+
+    const t2 = table([row("m2", { state: "warn", failStreak: 2 })]);
+    h.current = fakeDb([() => [{ m: { ...t2.byId.get("m2")! }, app }]], [t2.update]);
+    h.checkUrl.mockResolvedValue(fail);
+    h.kick.mockRejectedValue(new Error("github down"));
+    expect(await taskChecks(new Date("2026-10-12T09:01:00Z"), Date.now() + 20_000, [], false)).toBe(1);
   });
 });

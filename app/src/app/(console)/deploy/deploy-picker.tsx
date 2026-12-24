@@ -7,7 +7,7 @@ import { Masked, useMask } from "@/components/alias";
 import { buttonClass, fieldClass } from "@/components/kit";
 import { rowClass, td, tableClass, TableHead, tdWrap } from "@/components/table";
 import type { Host, HostCost, HostedProvider, LangId, LangTile } from "@/data/hosting";
-import { afterDeploy, handoffHint, langAfterRepo, nextStep, watchLine } from "@/lib/deploy/target";
+import { addAppHref, afterDeploy, handoffHint, langAfterRepo, nextStep, watchLine } from "@/lib/deploy/target";
 import { cn } from "@/lib/utils";
 
 // Hosting › Deploy an app (mockup view "hosting"): 1 the language, 2 the host (free first), 3 the repository and the
@@ -161,12 +161,18 @@ export function DeployPicker({ langs, hosts, repos, github, connected, broken = 
             </ol>
           )}
           {step.kind === "deploy" && <p className="min-w-0 text-[13px] [overflow-wrap:anywhere]">{handoffHint(host, repo ? mask("repo", repo) : null)}</p>}
-          <p className="text-[12.5px] text-ink-soft">
-            {afterDeploy(host)}
-            {!host.provider && <> <Link href="/uptime" className="text-brand hover:underline">Open Uptime</Link></>}
-          </p>
+          {host.provider && <p className="text-[12.5px] text-ink-soft">{afterDeploy(host)}</p>}
         </div>
       </Step>
+
+      {!host.provider && (
+        <Step n={4} title="When it's live, add it to Watchbell">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed border-line-strong px-3.5 py-3">
+            <span className="min-w-0 text-[13px] text-ink-soft [overflow-wrap:anywhere]">{watchLine(host, states)} for {host.name}.</span>
+            <Link href={addAppHref(tile.id, host.id)} className={buttonClass({ variant: "primary" })}>Add {tile.label} app to Watchbell</Link>
+          </div>
+        </Step>
+      )}
     </div>
   );
 }

@@ -25,6 +25,11 @@ export function cleanRootDir(v: unknown): string | null {
   return dir.length <= MAX_LEN ? dir : null;
 }
 
+// An app's scanned folder from its resources.meta: a Vercel app's Root Directory (rootDirectory, written by the account
+// sync), else the folder an app added by its address keeps (1.9: rootDir). One rule for the scan and the add-app check.
+export const appRootDir = (meta: Record<string, unknown> | null | undefined): string | null =>
+  cleanRootDir((meta ?? {}).rootDirectory ?? (meta ?? {}).rootDir);
+
 // Watchbell 1.2.1 (review T1): a Root Directory Vercel has that cleanRootDir refuses ("my app", "@scope/web", too
 // deep): its text for the Dependencies card and the PR refusal (control characters dropped, clipped), so the scan of the
 // root isn't mistaken for the app's folder. Null for the root and for a folder that can be used.

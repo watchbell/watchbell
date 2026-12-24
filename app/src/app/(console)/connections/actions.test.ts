@@ -17,6 +17,16 @@ beforeEach(() => {
   h.updateTag.mockReset();
 });
 
+describe("Remove account: the built-in account", () => {
+  it("refuses the account that holds the apps added by address", async () => {
+    const f = fakeDb([[{ provider: "manual" }]]);
+    h.current = f;
+    expect(await removeAccount("123e4567-e89b-42d3-a456-426614174000")).toEqual({ ok: false, error: "This account holds the apps added by address; remove those apps instead." });
+    expect(f.writes).toHaveLength(0);
+    expect(h.updateTag).not.toHaveBeenCalled();
+  });
+});
+
 describe("Remove account (perf P3)", () => {
   it("its resources go with it, so every cached list is expired", async () => {
     h.current = fakeDb([], [[{ provider: "neon", label: "utama" }]]);

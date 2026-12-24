@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Dep } from "@/lib/deps/lockfile";
 import { addedDeps, nextVersions } from "./diff";
 
-const d = (name: string, version: string, dev = false): Dep => ({ name, version, dev });
+const d = (name: string, version: string, dev = false): Dep => ({ name, version, dev, ecosystem: "npm" });
 
 describe("addedDeps", () => {
   it("keeps only the name@version pairs the base doesn't have", () => {

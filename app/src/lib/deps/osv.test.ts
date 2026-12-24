@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { type Advisory, BATCH_MAX, batchBodies, cveOf, cvss3Score, findings, fixedFor, parseAdvisory, parseBatch, scoreSeverity, severityOf } from "./osv";
+import type { Dep } from "./lockfile";
 
 const affected = (name: string, events: object[]) => [{ package: { name, ecosystem: "npm" }, ranges: [{ type: "SEMVER", events }] }];
 
 describe("querybatch", () => {
   it("splits into batches of 1,000 npm queries", () => {
-    const deps = Array.from({ length: BATCH_MAX + 1 }, (_, i) => ({ name: `p${i}`, version: "1.0.0", dev: false }));
+    const deps: Dep[] = Array.from({ length: BATCH_MAX + 1 }, (_, i) => ({ name: `p${i}`, version: "1.0.0", dev: false, ecosystem: "npm" }));
     const b = batchBodies(deps);
     expect(b).toHaveLength(2);
     expect(b[0].queries).toHaveLength(BATCH_MAX);
@@ -78,9 +79,49 @@ describe("findings", () => {
       ["GHSA-a", { id: "GHSA-a", aliases: ["CVE-2025-1"], summary: "Bad", severity: "high", withdrawn: false, affected: affected("next", [{ introduced: "0" }, { fixed: "15.2.3" }]) }],
       ["GHSA-w", { id: "GHSA-w", aliases: [], summary: "", severity: "low", withdrawn: true, affected: [] }],
     ]);
-    const deps = [{ name: "next", version: "15.0.0", dev: false }, { name: "vitest", version: "1.0.0", dev: true }];
+    const deps: Dep[] = [{ name: "next", version: "15.0.0", dev: false, ecosystem: "npm" }, { name: "vitest", version: "1.0.0", dev: true, ecosystem: "npm" }];
     expect(findings(deps, [["GHSA-a", "GHSA-w"], ["GHSA-missing"]], adv)).toEqual([
-      { package: "next", installedVersion: "15.0.0", vulnId: "GHSA-a", aliases: ["CVE-2025-1"], severity: "high", fixedVersion: "15.2.3", summary: "Bad", dev: false, source: "osv" },
+      { package: "next", installedVersion: "15.0.0", vulnId: "GHSA-a", aliases: ["CVE-2025-1"], severity: "high", fixedVersion: "15.2.3", summary: "Bad", dev: false, source: "osv", ecosystem: "npm", file: null },
     ]);
+  });
+});
+
+// Watchbell 1.9: other ecosystems. Each dependency is queried in its own ecosystem, and an advisory's ranges are read
+// only for the package of that ecosystem.
+describe("ecosystems", () => {
+  it("batchBodies uses each dep's ecosystem", () => {
+    const deps: Dep[] = [{ name: "guzzlehttp/guzzle", version: "7.0.0", dev: false, ecosystem: "Packagist" }, { name: "next", version: "15.0.0", dev: false, ecosystem: "npm" }];
+    expect(batchBodies(deps)[0].queries).toEqual([
+      { package: { name: "guzzlehttp/guzzle", ecosystem: "Packagist" }, version: "7.0.0" },
+      { package: { name: "next", ecosystem: "npm" }, version: "15.0.0" },
+    ]);
+  });
+
+  it("Go versions are queried without go.mod's leading v (OSV's Go ranges have none)", () => {
+    const deps: Dep[] = [{ name: "golang.org/x/net", version: "v0.17.0", dev: false, ecosystem: "Go" }];
+    expect(batchBodies(deps)[0].queries).toEqual([{ package: { name: "golang.org/x/net", ecosystem: "Go" }, version: "0.17.0" }]);
+    const aff = [{ package: { name: "golang.org/x/net", ecosystem: "Go" }, ranges: [{ type: "SEMVER", events: [{ introduced: "0" }, { fixed: "0.23.0" }] }] }];
+    expect(fixedFor(aff, "golang.org/x/net", "v0.17.0", "Go")).toBe("0.23.0");
+  });
+
+  it("findings does not match an npm advisory to a PyPI package of the same name", () => {
+    const aff = [
+      { package: { name: "requests", ecosystem: "npm" }, ranges: [{ type: "SEMVER", events: [{ introduced: "0" }, { fixed: "2.5.0" }] }] },
+      { package: { name: "requests", ecosystem: "PyPI" }, ranges: [{ type: "ECOSYSTEM", events: [{ introduced: "0" }, { fixed: "2.31.0" }] }] },
+    ];
+    const adv = new Map<string, Advisory>([["GHSA-r", { id: "GHSA-r", aliases: [], summary: "Leak", severity: "moderate", withdrawn: false, affected: aff }]]);
+    const deps: Dep[] = [{ name: "requests", version: "2.0.0", dev: false, ecosystem: "PyPI" }];
+    // A stored npm row of the same name, version and advisory is not reused for the PyPI package.
+    const known = new Map([["requests@2.0.0|GHSA-r", { package: "requests", installedVersion: "2.0.0", vulnId: "GHSA-r", aliases: [], severity: "low" as const, fixedVersion: "2.5.0", summary: "npm", dev: false, source: "osv" as const }]]);
+    expect(findings(deps, [["GHSA-r"]], adv, known, { PyPI: "requirements.txt" })).toEqual([
+      { package: "requests", installedVersion: "2.0.0", vulnId: "GHSA-r", aliases: [], severity: "moderate", fixedVersion: "2.31.0", summary: "Leak", dev: false, source: "osv", ecosystem: "PyPI", file: "requirements.txt" },
+    ]);
+    // Only the npm range: no fix is read for the PyPI package.
+    expect(fixedFor([aff[0]], "requests", "2.0.0", "PyPI")).toBeNull();
+  });
+
+  it("PyPI names compare the PEP 503 way", () => {
+    const aff = [{ package: { name: "Django", ecosystem: "PyPI" }, ranges: [{ type: "ECOSYSTEM", events: [{ introduced: "4.0" }, { fixed: "4.2.1" }] }] }];
+    expect(fixedFor(aff, "django", "4.1.0", "PyPI")).toBe("4.2.1");
   });
 });
