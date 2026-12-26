@@ -20,17 +20,48 @@ export const TRANSITIVE_MAX = FIX_MAX_NAMES;
 // minimatch 10.2.3 → 11.0.8 never comes from a lockfile-only PR); `majorOnly` names the packages left out for that.
 // 15 Dec 2026 (later): `pinned` are the names the package.json pins with "overrides" (read at scan time); npm keeps an
 // override, so those are said (`pinned`), never offered, whatever line their fix is on.
-export function transitiveTargets(vulns: TransitiveVuln[], pinned: readonly string[] = []): { names: string[]; more: number; majorOnly: string[]; pinned: string[] } {
+// 1.9.1 (owner 26 Dec, parse5 7.3.0 → 8.1.1): a package whose fix is only on another line goes out together with its
+// recorded parents (`parents`, from the lockfile at scan time), since a newer parent inside its own range may take the
+// fixed major (hast-util-raw 9.2.2 needs parse5 ^8). The package stays in the names so settle compares its copies;
+// parents pinned by overrides and invalid names are dropped. With no parent left it stays in `majorOnly`.
+export type ViaParents = { package: string; parents: string[] };
+// Final review #2: names go out in groups (a package, or a package with its parents) that never split under the 50-name
+// cap; a group that doesn't fit waits whole and counts in `more`. `packages` counts the vulnerable packages sent.
+export function transitiveTargets(vulns: TransitiveVuln[], pinned: readonly string[] = [], parents: Readonly<Record<string, readonly string[]>> = {}): {
+  names: string[]; more: number; majorOnly: string[]; pinned: string[]; viaParents: ViaParents[]; packages: number;
+} {
   const candidates = vulns.filter((v) => !v.direct && v.fixedVersion && isPackageName(v.package));
   const free = candidates.filter((v) => !pinned.includes(v.package));
-  const all = [...new Set(free.filter((v) => sameLine(v.installedVersion, v.fixedVersion!)).map((v) => v.package))].sort();
-  const majorOnly = [...new Set(free.map((v) => v.package))].filter((n) => !all.includes(n)).sort();
+  const same = [...new Set(free.filter((v) => sameLine(v.installedVersion, v.fixedVersion!)).map((v) => v.package))];
+  const viaParents: ViaParents[] = [];
+  const majorOnly: string[] = [];
+  for (const pkg of [...new Set(free.map((v) => v.package))].filter((n) => !same.includes(n)).sort()) {
+    const ps = [...new Set((parents[pkg] ?? []).filter((p) => isPackageName(p) && !pinned.includes(p) && p !== pkg))].sort();
+    if (ps.length) viaParents.push({ package: pkg, parents: ps });
+    else majorOnly.push(pkg);
+  }
+  const groups = [...same.sort().map((p) => ({ pkg: p, names: [p], via: null as ViaParents | null })), ...viaParents.map((x) => ({ pkg: x.package, names: [x.package, ...x.parents], via: x }))];
+  const chosen = new Set<string>();
+  const sentVia: ViaParents[] = [];
+  let packages = 0;
+  let more = 0;
+  for (const g of groups) {
+    const extra = g.names.filter((n) => !chosen.has(n));
+    if (chosen.size + extra.length > TRANSITIVE_MAX) { more++; continue; }
+    extra.forEach((n) => chosen.add(n));
+    packages++;
+    if (g.via) sentVia.push(g.via);
+  }
   const held = [...new Set(candidates.map((v) => v.package))].filter((n) => pinned.includes(n)).sort();
-  return { names: all.slice(0, TRANSITIVE_MAX), more: Math.max(0, all.length - TRANSITIVE_MAX), majorOnly, pinned: held };
+  return { names: [...chosen].sort(), more, majorOnly, pinned: held, viaParents: sentVia, packages };
 }
 
 // The setting the scan writes: { [repoId]: the names its package.json pins with "overrides" }.
 export const OVERRIDE_PINS_KEY = "deps.overridePins";
+// 1.9.1: the setting the scan writes: { [repoId]: { [package]: the lockfile packages that depend on it } }.
+export const TRANSITIVE_PARENTS_KEY = "deps.transitiveParents";
+// The setting settle writes: { [appId]: the last transitive fix's outcome } (1.9.1: with `open`, the packages it left open).
+export const TRANSITIVE_OUTCOME_KEY = "deps.transitiveOutcome";
 
 // 15 Dec 2026: which of `names` the package.json pins with "overrides" (npm keeps an override, so a lockfile update
 // can't move that package). Keys may be "name" or "name@range", at the top level or nested under a parent; "." is the

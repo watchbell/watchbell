@@ -35,6 +35,31 @@ beforeEach(() => {
 const tap = (from: string, chat = CHAT, data = "p:x") => parseUpdate({ update_id: 1, callback_query: { id: "q1", from: { id: Number(from) }, data, message: { message_id: 9, chat: { id: Number(chat), type: "group", title: "Ops" } } } })!;
 const text = (t: string, from = OWNER_TG, chat = CHAT) => parseUpdate({ update_id: 2, message: { message_id: 3, chat: { id: Number(chat), type: "group", title: "Ops" }, from: { id: Number(from) }, text: t } })!;
 
+// 1.9.1: the core "Silence until resolved" button is tried first; what it doesn't take goes on to the extension.
+describe("silence buttons", () => {
+  it("gives the owner's tap to onSilence first, and stops there when it took it", async () => {
+    deps.onSilence = vi.fn(async () => true);
+    await handleUpdate(tap(OWNER_TG, CHAT, "s:abc:def"), deps, NOW);
+    expect(deps.onSilence).toHaveBeenCalledWith({ queryId: "q1", data: "s:abc:def", chatId: CHAT, messageId: 9 }, { client: c.c, owner: { memberId: "mem-1", userId: "user-1" }, now: NOW });
+    expect(deps.onCallback).not.toHaveBeenCalled();
+  });
+  it("passes a tap onSilence didn't take to onCallback, and answers 'no longer active' when neither is set", async () => {
+    deps.onSilence = vi.fn(async () => false);
+    await handleUpdate(tap(OWNER_TG), deps, NOW);
+    expect(deps.onCallback).toHaveBeenCalledTimes(1);
+    deps.onCallback = null;
+    deps.onSilence = vi.fn(async () => false);
+    await handleUpdate(tap(OWNER_TG), deps, NOW);
+    expect(c.log.at(-1)).toBe(`answer:${MSG.en.notActive}`);
+  });
+  it("never reaches onSilence for someone else's tap", async () => {
+    deps.onSilence = vi.fn(async () => true);
+    await handleUpdate(tap("999", CHAT, "s:abc:def"), deps, NOW);
+    expect(deps.onSilence).not.toHaveBeenCalled();
+    expect(c.log.at(-1)).toBe(`answer:${MSG.en.notYou}`);
+  });
+});
+
 describe("owner-only decisions", () => {
   it("passes the owner's tap in the connected chat to the handler, with the owner's member", async () => {
     await handleUpdate(tap(OWNER_TG), deps, NOW);

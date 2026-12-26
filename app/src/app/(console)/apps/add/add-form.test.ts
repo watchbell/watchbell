@@ -76,6 +76,16 @@ describe("AddForm (Hosting › Add an app)", () => {
     expect(out).toContain("Render, Fly, Cloudflare, a VPS agent");
     expect(out).toContain('href="/deploy"');
   });
+  it("the host-sync card can't be picked: a disabled card that says Coming later (1.9.1)", () => {
+    const out = render();
+    const card = out.match(/<button(?:(?!<button)[\s\S])*?Render, Fly, Cloudflare, a VPS agent[\s\S]*?<\/button>/)?.[0] ?? "";
+    expect(card).toMatch(/^<button[^>]*\bdisabled=""/);
+    expect(card).toMatch(/^<button[^>]*aria-disabled="true"/);
+    expect(card).not.toMatch(/aria-pressed/);
+    expect(card).toContain("Coming later");
+    expect(card).not.toMatch(/>later</);
+    expect(out).not.toContain("is a later step");
+  });
 });
 
 describe("CheckTrack (First check)", () => {

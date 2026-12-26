@@ -152,6 +152,8 @@ function TransitiveFix({ appId, t, now, canAct, devopsOff }: { appId: string; t:
       {t.fixable > 0 && <p className="text-ink-soft">{t.fixable} transitive package{t.fixable === 1 ? " has" : "s have"} a fixed version: one pull request can update them in the lockfile only.</p>}
       {/* 15 Dec 2026: fixed only on another major: `npm update` keeps the parents' ranges, so no button for these. */}
       {!!t.pinned?.length && <p className="text-ink-faint">{t.pinned.join(", ")} {t.pinned.length === 1 ? "is" : "are"} pinned by &quot;overrides&quot; in package.json, so a lockfile update can&apos;t move {t.pinned.length === 1 ? "it" : "them"}. Change the override there.</p>}
+      {/* 1.9.1: fixed only on another major, but the parents the scan recorded go out too (newer ones may take the fix). */}
+      {(t.viaParents ?? []).map((v) => <p key={v.package} className="text-ink-faint">{v.package} is fixed only in a new major version, so the pull request also updates the packages that use it ({v.parents.join(", ")}) to releases that can take it.</p>)}
       {!!t.majorOnly?.length && <p className="text-ink-faint">{t.majorOnly.join(", ")} {t.majorOnly.length === 1 ? "is" : "are"} fixed only in a new major version, which a lockfile update can&apos;t reach (the packages that use {t.majorOnly.length === 1 ? "it" : "them"} keep their ranges). Update the package that depends on {t.majorOnly.length === 1 ? "it" : "them"}, or its override in package.json.</p>}
       {progress && <TransitiveProgressView p={progress} />}
       {!progress && t.waiting && <p className="text-ink-soft">Waiting for GitHub Actions to update the lockfile… the pull request opens in a few minutes.</p>}

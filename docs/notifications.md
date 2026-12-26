@@ -19,7 +19,8 @@ they are set up on **Alerts › Notifications** (owner only; everyone else sees 
 ## What gets sent
 
 - **Telegram and Discord:** one message per collector run, listing every alert that opened, is still firing (repeated
-  every 6 hours) or resolved. Auto-action proposals and results also go to Telegram (see
+  every 6 hours) or resolved. A vulnerable-package alert with nothing to apply yet (no fixed version, or the last
+  transitive fix left it open) says so and repeats once a day instead (1.9.1). Auto-action proposals and results also go to Telegram (see
   [Auto-actions](auto-actions.md)).
 - **One thread per alert on Telegram:** a proposal or an automatic action for an alert is sent as a reply to the
   message that opened that alert (a grouped list of more than three proposals stays a message of its own). An automatic
@@ -47,6 +48,13 @@ reason shows under the channel.
 5. Press **Send test**.
 
 Keep the token secret: anyone with it can send messages as your bot.
+
+### Silence buttons (1.9.1)
+
+With approval buttons on and your Telegram account linked (the same two steps as below), each opened or repeated alert
+in a notice gets a **🔕 Silence: <name>** button (the first four). It silences that alert until it resolves, like
+**Silence › Until resolved** on the Alerts page, and the action is in the audit log. A tap answers in the notice
+language; a second tap says it is already silenced or resolved.
 
 ### Approval buttons
 

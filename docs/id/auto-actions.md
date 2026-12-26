@@ -251,6 +251,12 @@ Kebanyakan paket yang rentan adalah paket **transitive**: dependency dari depend
 - Watchbell meminta actions repository Anda (Settings › Lockfile) menjalankan
   `npm update <nama> --package-lock-only --ignore-scripts` di branch baru `watchpost/deps-…`. Paket production dan
   dev-only diproses bersama, maksimal 50 nama per permintaan.
+- **Perbaikan di major version baru (1.9.1):** kalau sebuah paket baru diperbaiki di major baru (misalnya `parse5`
+  7.3.0, diperbaiki di 8.1.1), permintaan itu juga menyebut paket-paket yang bergantung padanya, dibaca dari
+  `package-lock.json` saat scan terakhir. Rilis induk yang lebih baru di dalam range-nya sendiri sering sudah memakai
+  major yang diperbaiki (`hast-util-raw` 9.2.2 meminta `parse5 ^8`), jadi satu update lockfile menggeser keduanya.
+  Kartu menyebut paket induk itu. Kalau rilis terbaru induknya masih meminta major lama, hasilnya bilang tidak ada yang
+  berubah dan paketnya tetap terbuka.
 - Beberapa menit kemudian Watchbell membaca lockfile yang di-push lalu membuka **satu pull request per app** yang hanya
   mengubah `package-lock.json`. PR itu mencantumkan setiap paket `sebelum → sesudah` beserta advisory-nya, dan yang
   masih terbuka: **needs its parent updated** (perbaikannya di luar range yang diizinkan paket induknya) atau

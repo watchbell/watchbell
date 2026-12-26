@@ -12,24 +12,28 @@ import { addApp, checkAddedApp } from "./actions";
 // First check's five steps. The check runs in a second request right after the add answers.
 
 export type RepoOption = { id: string; fullName: string };
-type Source = "url" | "vercel" | "later";
+type Source = "url" | "vercel" | "later"; // "later" is never picked: its card is disabled
 type Added = { appId: string; name: string; detected: DetectedLang };
 
 const NO_REPO = "No repository: monitors, pictures and heartbeats still work; no dependency checks or deploy history.";
 const NO_ANSWER = "Watchbell didn't answer. Check that it's still running, then try again.";
 export const STEP_TITLES = ["Reach the address", "First status picture", "Read the repository", "Scan the dependencies", "Add the health monitor"];
 
-function SourceCard({ id, current, onPick, logo, title, children, chip }: {
-  id: Source; current: Source; onPick: (s: Source) => void; logo: string; title: string; children: string; chip: ReactNode;
+// 1.9.1 (owner 26 Dec): a source that isn't built yet is a disabled card ("Coming later"), not one you can pick.
+function SourceCard({ id, current, onPick, logo, title, children, chip, disabled = false }: {
+  id: Source; current: Source; onPick: (s: Source) => void; logo: string; title: string; children: string; chip: ReactNode; disabled?: boolean;
 }) {
   return (
     <button
       type="button"
-      aria-pressed={current === id}
-      onClick={() => onPick(id)}
+      aria-pressed={disabled ? undefined : current === id}
+      aria-disabled={disabled || undefined}
+      disabled={disabled}
+      onClick={disabled ? undefined : () => onPick(id)}
       className={cn(
-        "flex flex-col gap-1.5 rounded-lg border border-line bg-surface p-3.5 text-left hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40",
-        current === id && "border-brand shadow-[inset_0_0_0_1px_var(--color-brand)]",
+        "flex flex-col gap-1.5 rounded-lg border border-line bg-surface p-3.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40",
+        disabled ? "cursor-not-allowed opacity-60" : "hover:bg-hover",
+        !disabled && current === id && "border-brand shadow-[inset_0_0_0_1px_var(--color-brand)]",
       )}
     >
       <span className="flex items-center gap-2">
@@ -157,7 +161,7 @@ export function AddForm({ repos, hosts, vercel, initialHost }: { repos: RepoOpti
       <SourceCard id="vercel" current={source} onPick={setSource} logo="▲" title="Vercel" chip={chip(vercel ? "connected" : "not connected", vercel ? "ok" : "gray")}>
         Synced with deploys, logs and env.
       </SourceCard>
-      <SourceCard id="later" current={source} onPick={setSource} logo="…" title="Render, Fly, Cloudflare, a VPS agent" chip={chip("later", "gray")}>
+      <SourceCard id="later" current={source} onPick={setSource} logo="…" title="Render, Fly, Cloudflare, a VPS agent" chip={chip("Coming later", "gray")} disabled>
         Sync from the host itself.
       </SourceCard>
     </div>
@@ -171,9 +175,7 @@ export function AddForm({ repos, hosts, vercel, initialHost }: { repos: RepoOpti
       {source !== "url" ? (
         <Card>
           <p className="text-ink-soft">
-            {source === "vercel"
-              ? "Vercel projects keep coming from the sync on Connections, as today."
-              : "Syncing this host (deploys, logs and env from its own API) is a later step. Until then, add the app by its address."}
+            Vercel projects keep coming from the sync on Connections, as today.
           </p>
         </Card>
       ) : (

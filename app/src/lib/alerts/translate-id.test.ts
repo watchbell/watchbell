@@ -146,6 +146,14 @@ describe("translateAlertText", () => {
     expect(translateAlertText("VulnerableDependency", "web has no high or critical dependency advisories.")).toBe("web nggak punya advisory dependency tinggi atau kritis.");
   });
 
+  // 1.9.1: the "nothing to apply yet" sentence, after a full list and after a "+N more" one.
+  it("translates VulnerableDependency's nothing-to-apply sentence", () => {
+    expect(translateAlertText("VulnerableDependency", "1 vulnerable package (1 high): parse5 7.3.0 → 8.1.1. Nothing to apply yet, so Watchbell repeats this once a day."))
+      .toBe("1 paket rentan (1 tinggi): parse5 7.3.0 → 8.1.1. Belum ada yang bisa diterapkan, jadi Watchbell mengulang ini sekali sehari.");
+    expect(translateAlertText("VulnerableDependency", "6 vulnerable packages (6 high): a 1.0.0 (no fix yet), b 1.0.0, c 1.0.0, d 1.0.0, +2 more. Nothing to apply yet, so Watchbell repeats this once a day."))
+      .toBe("6 paket rentan (6 tinggi): a 1.0.0 (belum ada fix), b 1.0.0, c 1.0.0, d 1.0.0, +2 lagi. Belum ada yang bisa diterapkan, jadi Watchbell mengulang ini sekali sehari.");
+  });
+
   it("translates the back-to-normal messages too", () => {
     const ok = observations.filter((o) => o.status === "ok" && o.message);
     expect(ok.length).toBeGreaterThan(0);

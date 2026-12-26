@@ -29,7 +29,7 @@ docker logs watchbell 2>&1 | grep "setup code"
 Open http://localhost:3100/setup, enter the code and create the owner account ([First run](first-run.md) explains the
 rest). The code is valid for 24 hours; a restart replaces it.
 
-Tags: `latest`, a release such as `1.9.0`, and `1.9` (the newest `1.9.x`). Pin a release on a server so an upgrade
+Tags: `latest`, a release such as `1.9.1`, and `1.9` (the newest `1.9.x`). Pin a release on a server so an upgrade
 happens when you choose.
 
 Settings you would put in `.env` can also be passed with `-e`, for example `-e WATCHBELL_TIMEZONE=Europe/Berlin`. A
@@ -43,7 +43,7 @@ port, a domain behind a proxy), set `WATCHBELL_SITE_URL` to that address, and wi
 ```yaml
 services:
   watchbell:
-    image: ghcr.io/watchbell/watchbell:1.9.0
+    image: ghcr.io/watchbell/watchbell:1.9.1
     restart: unless-stopped
     ports:
       - "3100:3100"
@@ -101,7 +101,7 @@ spec:
       enableServiceLinks: false
       containers:
         - name: watchbell
-          image: ghcr.io/watchbell/watchbell:1.9.0
+          image: ghcr.io/watchbell/watchbell:1.9.1
           ports:
             - containerPort: 3100
               name: http

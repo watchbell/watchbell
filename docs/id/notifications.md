@@ -19,7 +19,8 @@ dan disiapkan di **Alerts › Notifications** (khusus owner; user lain hanya mel
 ## Apa yang dikirim
 
 - **Telegram dan Discord:** satu pesan per run collector, berisi setiap alert yang baru terbuka, masih firing (diulang
-  setiap 6 jam), atau sudah resolved. Usulan dan hasil auto-action juga dikirim ke Telegram (lihat
+  setiap 6 jam), atau sudah resolved. Alert paket rentan yang belum punya perbaikan untuk diterapkan (belum ada versi
+  perbaikan, atau perbaikan transitif terakhir membiarkannya terbuka) menyebutkannya dan diulang sekali sehari (1.9.1). Usulan dan hasil auto-action juga dikirim ke Telegram (lihat
   [Auto-actions](auto-actions.md)).
 - **Satu utas per alert di Telegram:** usulan atau aksi otomatis untuk sebuah alert dikirim sebagai balasan ke pesan
   yang membuka alert itu (daftar gabungan berisi lebih dari tiga usulan tetap jadi pesan sendiri). **Check again now**
@@ -49,6 +50,14 @@ pengiriman gagal, alasannya ditampilkan di bawah channel tersebut.
 5. Tekan **Send test**.
 
 Jaga kerahasiaan token itu: siapa pun yang memegangnya bisa mengirim pesan atas nama bot Anda.
+
+### Tombol bisukan (1.9.1)
+
+Dengan tombol approval aktif dan akun Telegram Anda tertaut (dua langkah yang sama seperti di bawah), setiap alert yang
+baru terbuka atau diulang di sebuah pesan mendapat tombol **🔕 Bisukan: <nama>** (empat yang pertama). Tombol itu
+membisukan alert tersebut sampai resolved, sama seperti **Silence › Until resolved** di halaman Alerts, dan aksinya
+tercatat di audit log. Balasannya memakai bahasa notifikasi; ketukan kedua bilang alert itu sudah dibisukan atau sudah
+resolved.
 
 ### Tombol approval
 

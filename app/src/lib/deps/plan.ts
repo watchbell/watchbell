@@ -168,7 +168,7 @@ export const isRce = (summary: string): boolean => /\bRCE\b|remote code executio
 // 1.2.1, owner 1a: Moderate is treated like High) a moderate one on a direct dependency; else none. Low and unknown are
 // shown on the app page only. Development-only packages (npm's lockfile marks them) don't ring: they never reach
 // production.
-type Ringable = { severity: DepSeverity; summary: string; dev: boolean; direct?: boolean };
+type Ringable = { severity: DepSeverity; summary: string; dev: boolean; direct?: boolean; waiting?: boolean };
 const rings = (v: Ringable): boolean => !v.dev && (rank(v.severity) <= rank("high") || isRce(v.summary) || (v.severity === "moderate" && v.direct === true));
 export function alertLevel(vulns: Ringable[]): "critical" | "warning" | null {
   const live = vulns.filter(rings);
@@ -176,11 +176,18 @@ export function alertLevel(vulns: Ringable[]): "critical" | "warning" | null {
   return live.length ? "warning" : null;
 }
 
+// 1.9.1 (owner 26 Dec): every ringing advisory waits (nothing to apply yet), so the alert says so and repeats once a day.
+export function nothingToApply(vulns: Ringable[]): boolean {
+  const live = vulns.filter(rings);
+  return live.length > 0 && live.every((v) => v.waiting === true);
+}
+export const WAITING_SENTENCE = " Nothing to apply yet, so Watchbell repeats this once a day.";
+
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 // "2 vulnerable packages (1 critical, 1 high): next 15.0.0 → 15.0.5, lodash 4.17.20 → 4.17.21." The ringing ones
 // (not dev; high or worse, or moderate on a direct package) first, worst first; at most 4 named; ≤ 300 characters.
-export function alertMessage(vulns: (Ringable & { package: string; installedVersion: string; fixedVersion: string | null })[]): string {
+export function alertMessage(vulns: (Ringable & { package: string; installedVersion: string; fixedVersion: string | null })[], o: { waiting?: boolean } = {}): string {
   const ringing = vulns.filter(rings);
   const sorted = [...ringing].sort((a, b) => rank(a.severity) - rank(b.severity) || (a.package < b.package ? -1 : 1));
   // 1.8.7: one entry per installed copy of a package, with the highest fix any of its advisories names (two advisories
@@ -197,7 +204,9 @@ export function alertMessage(vulns: (Ringable & { package: string; installedVers
   const c = countBySeverity(ringing);
   const counts = (["critical", "high", "moderate", "low", "unknown"] as const).filter((s) => c[s] > 0).map((s) => `${c[s]} ${s}`).join(", ");
   const text = `${plural(pkgs, "vulnerable package")} (${counts}): ${names.slice(0, 4).join(", ")}${names.length > 4 ? `, +${names.length - 4} more` : ""}.`;
-  return text.length > 300 ? `${text.slice(0, 299)}…` : text;
+  const tail = o.waiting ? WAITING_SENTENCE : "";
+  const room = 300 - tail.length;
+  return (text.length > room ? `${text.slice(0, room - 1)}…` : text) + tail;
 }
 
 // The upgrades that fix an app's open advisories, per direct package: the highest fixed version any of its advisories

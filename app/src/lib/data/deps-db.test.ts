@@ -7,7 +7,7 @@ vi.mock("@/db/client", () => ({ db: () => (h.current as { db: () => unknown }).d
 vi.mock("@/lib/env", () => ({ serverEnv: () => ({ OPS_ENCRYPTION_KEY: Buffer.alloc(32, 4).toString("base64") }) }));
 
 import { seal } from "@/lib/crypto";
-import { depsDailyStep, depsSecurityStep, fixableApps, MIN_REPO_MS, reposToScan, runDepsScan, scanAppNow, scanDirs, scanRepo } from "./deps-db";
+import { depsDailyStep, depsSecurityStep, fixableApps, loadAppDeps, MIN_REPO_MS, reposToScan, runDepsScan, scanAppNow, scanDirs, scanRepo } from "./deps-db";
 
 const REPO = { id: "33333333-3333-4333-8333-333333333333", fullName: "acme/acme-shop", defaultBranch: "main", scannedAt: null };
 const LOCK_SHA = "1".repeat(40);
@@ -15,7 +15,7 @@ const PKG_SHA = "2".repeat(40);
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const lockfile = JSON.stringify({ lockfileVersion: 3, packages: { "": {}, "node_modules/next": { version: "15.0.0" }, "node_modules/vite": { version: "5.0.0", dev: true } } });
 
-function net(over: { osv?: () => Response; dependabot?: () => Response; pkg?: Record<string, unknown> } = {}) {
+function net(over: { osv?: () => Response; dependabot?: () => Response; pkg?: Record<string, unknown>; lock?: string } = {}) {
   const seen: { url: string; method: string }[] = [];
   const fetch = (async (url: string, init: RequestInit) => {
     const method = String(init.method ?? "GET");
@@ -24,7 +24,7 @@ function net(over: { osv?: () => Response; dependabot?: () => Response; pkg?: Re
     if (u.hostname === "api.github.com") {
       if (u.pathname.endsWith("/contents/")) return json([{ name: "package.json", type: "file", sha: PKG_SHA, size: 100 }, { name: "package-lock.json", type: "file", sha: LOCK_SHA, size: 1000 }]);
       if (u.pathname.endsWith("/contents/package.json")) return new Response(JSON.stringify(over.pkg ?? { dependencies: { next: "^15.0.0" }, devDependencies: { vite: "^5.0.0" } }), { status: 200 });
-      if (u.pathname.endsWith("/contents/package-lock.json")) return new Response(lockfile, { status: 200 });
+      if (u.pathname.endsWith("/contents/package-lock.json")) return new Response(over.lock ?? lockfile, { status: 200 });
       if (u.pathname.endsWith("/dependabot/alerts")) return over.dependabot?.() ?? json({ message: "Resource not accessible" }, 403);
     }
     if (url === "https://api.osv.dev/v1/querybatch") return over.osv?.() ?? json({ results: [{ vulns: [{ id: "GHSA-f82v-jwr5-mffw" }] }, {}] });
@@ -68,6 +68,23 @@ describe("scanRepo", () => {
 
   // 15 Dec 2026: the names package.json pins with "overrides" are kept per repository, so the card can leave them out of
   // the transitive fix (a lockfile update can't move them).
+  // 1.9.1: the packages in package-lock.json that depend on each npm advisory's package, so the transitive fix can
+  // update those parents when the fix is on another major (parse5 7 → 8 through hast-util-raw).
+  it("remembers the parents of each npm advisory's package from package-lock.json, per repository (none: {})", async () => {
+    const f = fakeDb([[], []]);
+    h.current = f;
+    const lock = JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { next: "^15.0.0" } }, "node_modules/next": { version: "15.0.0" },
+      "node_modules/next-auth-x": { version: "1.0.0", peerDependencies: { next: "*" } }, "node_modules/vite": { version: "5.0.0", dev: true } } });
+    const r = await scanRepo("github_pat_TEST", REPO, Date.now() + 30_000, { fetch: net({ lock, osv: () => json({ results: [{ vulns: [{ id: "GHSA-f82v-jwr5-mffw" }] }, {}, {}] }) }).fetch });
+    expect(r).toMatchObject({ status: "scanned", packages: 3 });
+    const writes = f.writes.filter((w) => w.kind === "insert" && w.table === settings).map((w) => payloadOf(w.calls));
+    expect(writes).toContainEqual({ key: "deps.transitiveParents", value: { [REPO.id]: { next: ["next-auth-x"] } } });
+    const g = fakeDb([[], []]);
+    h.current = g;
+    await scanRepo("github_pat_TEST", REPO, Date.now() + 30_000, { fetch: net().fetch });
+    expect(g.writes.filter((w) => w.kind === "insert" && w.table === settings).map((w) => payloadOf(w.calls))).toContainEqual({ key: "deps.transitiveParents", value: { [REPO.id]: {} } });
+  });
+
   it("remembers the names package.json pins with overrides, per repository (none: an empty list)", async () => {
     const f = fakeDb([[], []]);
     h.current = f;
@@ -641,5 +658,27 @@ describe("the scanned folder of an app added by address", () => {
     h.current = fakeDb([[{ app: "manual", id: REPO.id, fullName: REPO.fullName, defaultBranch: "main", goneAt: null, meta: { rootDir: "backend" } }], [acc]]);
     await scanAppNow("22222222-2222-4222-8222-222222222222", { fetch });
     expect(seen).toEqual(["https://api.github.com/repos/acme/acme-shop/contents/backend?ref=main"]);
+  });
+});
+
+// 1.9.1: an advisory waits (nothing to apply yet) when it has no fixed version, or the app's last transitive fix left
+// its package open; the VulnerableDependency alert then repeats once a day.
+describe("loadAppDeps: waiting advisories", () => {
+  const APP_ID = "22222222-2222-4222-8222-222222222222";
+  const row = (pkg: string, fixed: string | null, direct = false) =>
+    ({ repoId: REPO.id, package: pkg, installedVersion: "1.0.0", fixedVersion: fixed, severity: "high", summary: "", dev: false, direct });
+  it("marks no-fix advisories and the packages the last transitive fix left open", async () => {
+    h.current = fakeDb([
+      [{ appId: APP_ID, repoId: REPO.id, error: null }],
+      [row("parse5", "8.1.1"), row("ws", null), row("glob", "10.0.1"), row("parse5-direct", "8.1.1", true)],
+      [{ value: { [APP_ID]: { at: "2026-12-26T00:00:00Z", kind: "nothing", text: "x", open: ["parse5", "parse5-direct"] } } }],
+    ]);
+    const [d] = await loadAppDeps([APP_ID]);
+    expect(Object.fromEntries(d.vulns.map((v) => [v.package, v.waiting]))).toEqual({ parse5: true, ws: true, glob: false, "parse5-direct": false });
+  });
+  it("without a recorded outcome only the no-fix ones wait", async () => {
+    h.current = fakeDb([[{ appId: APP_ID, repoId: REPO.id, error: null }], [row("parse5", "8.1.1"), row("ws", null)], []]);
+    const [d] = await loadAppDeps([APP_ID]);
+    expect(d.vulns.map((v) => v.waiting)).toEqual([false, true]);
   });
 });

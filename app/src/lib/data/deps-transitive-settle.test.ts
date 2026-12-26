@@ -59,6 +59,17 @@ describe("settleTransitive (1.8.8)", () => {
     expect(d.drop).toHaveBeenCalledWith(PENDING_KEY, KEY);
   });
 
+  // 1.9.1: the packages a finished fix left open are kept with the outcome, so their alert can say nothing can be applied
+  // yet and repeat once a day.
+  it("keeps the packages a fix left open with its outcome (all of them when nothing changed, none when all were fixed)", async () => {
+    const nothing = deps({ pendingMap: { [KEY]: entry() }, after: lock("11.0.4") });
+    await settleTransitive(now, deadline(), nothing);
+    expect(nothing.put).toHaveBeenCalledWith(OUTCOME_KEY, APP, expect.objectContaining({ kind: "nothing", open: ["minimatch"] }));
+    const fixed = deps({ pendingMap: { [KEY]: entry() } });
+    await settleTransitive(now, deadline(), fixed);
+    expect(fixed.put).toHaveBeenCalledWith(OUTCOME_KEY, APP, expect.objectContaining({ kind: "opened", open: [] }));
+  });
+
   it("waits up to 10 minutes, then moves the request to the late list", async () => {
     const waiting = deps({ pendingMap: { [KEY]: entry({ at: ago(4) }) }, branchHead: vi.fn().mockResolvedValue(ok(null)) });
     expect(await settleTransitive(now, deadline(), waiting)).toEqual({ opened: 0, deleted: 0, expired: 0 });
@@ -67,6 +78,8 @@ describe("settleTransitive (1.8.8)", () => {
     expect(await settleTransitive(now, deadline(), late)).toEqual({ opened: 0, deleted: 0, expired: 1 });
     expect(late.put).toHaveBeenCalledWith(OUTCOME_KEY, APP, expect.objectContaining({ kind: "no-push", text: expect.stringMatching(/^GitHub Actions didn't push a change \(nothing to update, or the run failed: see the actions repository's runs\)\./) }));
     expect(late.put).toHaveBeenCalledWith(LATE_KEY, KEY, expect.objectContaining({ appId: APP }));
+    // 1.9.1 final review #1: npm update moving nothing pushes nothing, so the sent advisory packages wait from here.
+    expect(late.put).toHaveBeenCalledWith(OUTCOME_KEY, APP, expect.objectContaining({ kind: "no-push", open: ["minimatch"] }));
     expect(late.drop).toHaveBeenCalledWith(PENDING_KEY, KEY);
     expect(late.deleteBranch).not.toHaveBeenCalled();
   });
@@ -103,7 +116,7 @@ describe("transitiveViewOf (1.8.8: the card's line)", () => {
   const v = (o: Record<string, unknown> = {}) => ({ package: "minimatch", installedVersion: "11.0.4", fixedVersion: "11.0.7", vulnId: "GHSA-cf2h", severity: "high" as const, dev: false, direct: false, ...o });
   const base = { appId: APP, vulns: [v(), v({ package: "glob" }), v({ package: "next", direct: true })], lockfilePath: "package-lock.json", writeConnected: true, actionsRepo: "acme/actions", pending: {}, outcomes: {}, pr: null, repoFullName: "acme/acme-notes", now };
   it("counts the fixable names and says what blocks the button, first blocker first", () => {
-    expect(transitiveViewOf(base)).toEqual({ fixable: 2, majorOnly: [], pinned: [], blocker: null, waiting: false, outcome: null, progress: null, running: false, openPr: null });
+    expect(transitiveViewOf(base)).toEqual({ fixable: 2, majorOnly: [], pinned: [], viaParents: [], blocker: null, waiting: false, outcome: null, progress: null, running: false, openPr: null });
     // 15 Dec 2026: a name pinned by "overrides" (read at scan time) gets no button; the card says to change it there.
     expect(transitiveViewOf({ ...base, vulns: [v()], pinned: ["minimatch"] })).toMatchObject({ fixable: 0, pinned: ["minimatch"] });
     // 15 Dec 2026: a fix only on another major isn't offered (no button), and the card says which.

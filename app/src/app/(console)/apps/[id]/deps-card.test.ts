@@ -112,6 +112,15 @@ describe("DependenciesCard: Fix transitive packages in a PR (1.8.8)", () => {
     expect(pinned).toContain('minimatch is pinned by "overrides" in package.json, so a lockfile update can\'t move it. Change the override there.');
   });
 
+  // 1.9.1 (parse5 7.3.0 → 8.1.1): a fix on another major that goes out through its parents keeps the button and names
+  // the parents, instead of "a lockfile update can't reach".
+  it("names the parents a fix on another major goes out through, and keeps the button", () => {
+    const via = as(t({ fixable: 3, viaParents: [{ package: "parse5", parents: ["hast-util-from-html", "hast-util-raw"] }] }), true).replace(/&#x27;/g, "'").replace(/<!-- -->/g, "");
+    expect(via).toContain("parse5 is fixed only in a new major version, so the pull request also updates the packages that use it (hast-util-from-html, hast-util-raw) to releases that can take it.");
+    expect(via).toContain("[Fix transitive packages in a PR]");
+    expect(via).not.toContain("can't reach");
+  });
+
   it("shows the request waiting, and the last outcome", () => {
     const waiting = as(t({ waiting: true }), true);
     expect(waiting).toContain("Waiting for GitHub Actions to update the lockfile");

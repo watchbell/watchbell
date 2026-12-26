@@ -59,7 +59,7 @@ export function planAlerts(open: OpenAlert[], obs: Observation[], evaluated: Set
     const incident = o.provider ? ctx.incidents.get(o.provider) ?? null : null;
     if (o.status === "firing") {
       const mute = muteReason(o, ctx);
-      const due = a.notifiedOpen && a.lastNotifiedAt !== null && ctx.now.getTime() - a.lastNotifiedAt.getTime() >= REPEAT_MS;
+      const due = a.notifiedOpen && a.lastNotifiedAt !== null && ctx.now.getTime() - a.lastNotifiedAt.getTime() >= (o.repeatMs ?? REPEAT_MS);
       const t: Touch = { id: a.id, okStreak: 0, lastSampleAt: o.sampleAt ?? a.lastSampleAt, lastSeenAt: ctx.now, message: o.message, causedBy: mute, providerIncident: incident };
       // I1: an open that was never notified (it opened muted, or its notice was dropped) is sent once it can be, and a
       // dropped one is retried at most every REPEAT_MS. Otherwise such an alert would never page and never repeat.

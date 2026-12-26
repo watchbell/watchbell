@@ -18,7 +18,7 @@ and hosts nothing itself: deploys run in your own GitHub Actions.
 
 Open **Hosting › Add an app** (in the menu under Apps; operators and owners). Of the three cards at the top, **Add by
 address** is the form. **Vercel** says that Vercel projects keep coming from the sync on Connections, and **Render, Fly,
-Cloudflare, a VPS agent** says that reading a host's own API is a later step.
+Cloudflare, a VPS agent** is greyed out and says **Coming later**: reading a host's own API is a later step.
 
 - **Name**: up to 60 characters.
 - **Address**: a public `https://` address, such as `https://my-app.example.com`. Only the origin is kept: the host in

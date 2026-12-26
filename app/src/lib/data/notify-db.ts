@@ -25,6 +25,9 @@ import { type NotifyLang, readNotifyLang, readNotifyLangs } from "@/lib/notify/l
 import { type ChannelConfig, maskHint } from "@/lib/notify/hints";
 import { sendEmail } from "@/lib/notify/resend";
 import { type SendResult, sendTelegram } from "@/lib/notify/telegram";
+import { silenceKey, silenceKeyboard } from "@/lib/notify/silence-buttons";
+import type { InlineKeyboard } from "@/lib/notify/telegram-bot";
+import { ownerLinked, webhookOn } from "./telegram-bot-db";
 import { tookText } from "@/lib/view/alerts";
 import { type AliasBook, EMPTY_BOOK, hideAlert, hideEmails } from "@/lib/view/display-name";
 import { dayKey } from "@/lib/time";
@@ -38,7 +41,18 @@ const DIGEST_KEY = "digest.lastSentDay";
 const DIGEST_STATE_KEY = "digest.state";
 export type Push = "telegram" | "discord" | "webhook" | "smtp";
 // `notices` (1.2.3): the alerts behind the text, for the webhook's JSON; the chat channels only use the text.
-export type Sender = (kind: Push, text: string, notices?: Notice[]) => Promise<SendResult>;
+const SEVERITY_ORDER: Record<string, number> = { critical: 0, warning: 1, info: 2 };
+// `opts.replyMarkup` (1.9.1): Telegram's "Silence until resolved" buttons; the other channels ignore it.
+export type Sender = (kind: Push, text: string, notices?: Notice[], opts?: { replyMarkup: InlineKeyboard }) => Promise<SendResult>;
+type SilenceAlert = { id: string; title: string; kind: "open" | "repeat" | "resolve" };
+export type SilenceButtons = (alerts: SilenceAlert[], lang: NotifyLang) => Promise<InlineKeyboard | null>;
+
+// 1.9.1: the buttons only work when Watchbell receives Telegram updates (webhook or polling: the same stored switch) and
+// the owner's Telegram account is linked, as for the auto-action buttons; otherwise the notice has none.
+const defaultSilenceButtons: SilenceButtons = async (list, lang) => {
+  const on = await Promise.all([webhookOn(), ownerLinked()]).then(([w, o]) => w && o, () => false);
+  return on ? silenceKeyboard(silenceKey(serverEnv().OPS_ENCRYPTION_KEY), list, lang) : null;
+};
 
 // 1.2.3: an email's subject is the message's first line without Discord's markdown.
 export const mailSubject = (text: string): string => (text.split("\n")[0] ?? "").replace(/[*_`~]/g, "").slice(0, 150) || "Watchbell alert";
@@ -80,7 +94,7 @@ async function defaultSender(): Promise<{ send: Sender; configured: Set<Push> }>
   if (sm?.row.enabled && sm.config?.host) configured.add("smtp");
   // Review I-8: links point to the brand's public address when there is one.
   const link = `${(brand.publicUrl ?? serverEnv().SITE_URL).replace(/\/+$/, "")}/alerts`;
-  const send: Sender = (kind, text, notices) => kind === "telegram" ? sendTelegram(env.telegramToken!, tg!.config.chatId, text)
+  const send: Sender = (kind, text, notices, opts) => kind === "telegram" ? sendTelegram(env.telegramToken!, tg!.config.chatId, text, opts?.replyMarkup ? { replyMarkup: opts.replyMarkup } : {})
     : kind === "webhook" ? sendWebhook(wh!.config, webhookPayload(text, notices ?? [], new Date(), link))
     : kind === "smtp" ? sendSmtp(sm!.config, mailSubject(text), mailBody(text), {}, { fromName: brand.senderName })
     : sendDiscord(dc!.config.url, text);
@@ -164,7 +178,8 @@ const isSilenced = (a: { silencedUntil: Date | null; silencedUntilResolved: bool
 // notice stays pending and its claim is released so the next run retries it.
 // Watchbell 1.2 (D11): the notices of a section the owner turned off are not read at all, so they stay queued as they
 // are (not sent, not dropped) until it is turned on again.
-export async function deliverPending(now: Date, deadline: number, deps: { sender?: { send: Sender; configured: Set<Push> } } = {}): Promise<{ sent: number; dropped: number }> {
+// deps.buttons: the Telegram silence buttons; with an injected sender (tests) none unless given.
+export async function deliverPending(now: Date, deadline: number, deps: { sender?: { send: Sender; configured: Set<Push> }; buttons?: SilenceButtons } = {}): Promise<{ sent: number; dropped: number }> {
   if (deadline - Date.now() < MIN_LEFT_MS) return { sent: 0, dropped: 0 };
   const paused = await pausedSections();
   // `open` and `repeat` go out only for unresolved rows and `resolve` only for resolved ones, so a stale `open` on a
@@ -195,7 +210,16 @@ export async function deliverPending(now: Date, deadline: number, deps: { sender
       return { kind: a.pending!, ruleKey: a.ruleKey, severity: a.severity, title: workspacePrefix(ws.nameOf.get(a.id), ws.count) + shown.title, message: shown.message, startedAt: a.startedAt, causedBy: shown.causedBy, provider: a.providerIncident, threshold };
     });
     const msg = composeMessage(notices, now, serverEnv().SITE_URL, kind === "webhook" ? "en" : kind === "smtp" ? langs.email : langs[kind], templates);
-    const r = await send(kind, hideEmails(kind === "telegram" ? msg.telegram : msg.discord), kind === "webhook" ? notices.map((n) => ({ ...n, title: hideEmails(n.title), message: hideEmails(n.message) })) : undefined);
+    const buttons = deps.buttons ?? (deps.sender ? null : defaultSilenceButtons);
+    // Final review #7: the buttons follow the message's order (open/repeat first, worst first) and hide emails like it.
+    const ordered = [...mine].sort((x, y) => (x.a.pending === "resolve" ? 1 : 0) - (y.a.pending === "resolve" ? 1 : 0) || SEVERITY_ORDER[x.a.severity] - SEVERITY_ORDER[y.a.severity]);
+    const markup = kind === "telegram" && buttons
+      ? await buttons(ordered.map(({ a }) => ({ id: a.id, title: hideEmails(a.title), kind: a.pending as SilenceAlert["kind"] })), langs.telegram).catch(() => null) : null;
+    const text = hideEmails(kind === "telegram" ? msg.telegram : msg.discord);
+    const forWebhook = kind === "webhook" ? notices.map((n) => ({ ...n, title: hideEmails(n.title), message: hideEmails(n.message) })) : undefined;
+    let r = await send(kind, text, forWebhook, ...(markup ? [{ replyMarkup: markup }] as const : []));
+    // Final review #4: a keyboard Telegram refuses never costs the notice: send it again without buttons.
+    if (!r.ok && markup) r = await send(kind, text, forWebhook);
     await db().update(channels).set(r.ok ? { lastSentAt: now, lastError: null } : { lastError: r.error }).where(eq(channels.kind, kind));
     if (r.ok) mine.forEach(({ a }) => accepted.add(a.id));
     // D18: the message that opened an alert on Telegram, so its auto-actions answer it there (a reply, one thread).

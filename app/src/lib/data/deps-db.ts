@@ -7,9 +7,9 @@ import { accounts, appRepos, dependencyPrs, dependencyScans, dependencyVulns, ty
 import { openOrNull } from "@/lib/crypto";
 import { serverEnv } from "@/lib/env";
 import { isUuid } from "@/lib/ids";
-import { type Dep, depsFromManifest, directNames, isApproximate, LOCKFILES, type LockKind, parseLockfile, parseManifest, skippedCount } from "@/lib/deps/lockfile";
+import { type Dep, depsFromManifest, directNames, isApproximate, LOCKFILES, lockfileParents, type LockKind, parseLockfile, parseManifest, skippedCount } from "@/lib/deps/lockfile";
 import { findings, type FoundVuln } from "@/lib/deps/osv";
-import { OVERRIDE_PINS_KEY, overrideNames } from "@/lib/deps/transitive";
+import { OVERRIDE_PINS_KEY, overrideNames, TRANSITIVE_OUTCOME_KEY, TRANSITIVE_PARENTS_KEY } from "@/lib/deps/transitive";
 import { advisories, queryBatch } from "@/lib/deps/osv-client";
 import { appRootDir, cleanRootDir, dirText, inDir, lockCoversDir, unusableRootDir, workspaceCovers } from "@/lib/deps/root-dir";
 import { idsToRead, knownFindings, mergeDependabot, type OpenVuln, planVulns, rank, scanDue, scanOrder, upgradesFor } from "@/lib/deps/plan";
@@ -237,6 +237,7 @@ export async function scanRepo(token: string, repo: ScanTarget, deadline: number
   let npmDeps: Dep[] | null = null;
   let kind: LockKind = "package-json";
   let note: string | null = rootLock && lock ? `Scanned ${dirText(dir)} with the repository root's ${lock.path} (workspaces).` : null;
+  let npmLockText: string | null = null; // 1.9.1: package-lock.json's text, for the parents of each advisory's package
   if (lock) {
     if (left() < 2_000) return fail("Time budget used before the lockfile was read; the next run tries again.");
     const text = await repoFile(token, repo.fullName, lock.path, ref, LOCKFILE_MAX_BYTES, { ...opts, timeoutMs: Math.max(1000, Math.min(left(), 20_000)) });
@@ -255,6 +256,7 @@ export async function scanRepo(token: string, repo: ScanTarget, deadline: number
     } else {
       npmDeps = text.data ? parseLockfile(lock.kind, text.data) : null;
       kind = lock.kind;
+      if (lock.kind === "npm" && text.data) npmLockText = text.data;
       if (!npmDeps) note = [note, `${lock.path} couldn't be read; the versions come from package.json ranges (approximate).`].filter(Boolean).join(" ");
     }
   }
@@ -344,6 +346,11 @@ export async function scanRepo(token: string, repo: ScanTarget, deadline: number
     const pins = { [repo.id]: manifestText?.ok && manifestText.data ? overrideNames(manifestText.data) : [] };
     await tx.insert(settings).values({ key: OVERRIDE_PINS_KEY, value: pins })
       .onConflictDoUpdate({ target: settings.key, set: { value: sql`${settings.value} || ${JSON.stringify(pins)}::jsonb`, updatedAt: at } });
+    // 1.9.1: who depends on each npm advisory's package (package-lock.json only), for a transitive fix through its parents.
+    const npmNames = [...new Set(found.filter((v) => (v.ecosystem ?? "npm") === "npm").map((v) => v.package))];
+    const parents = { [repo.id]: npmLockText ? lockfileParents(npmLockText, npmNames) : {} };
+    await tx.insert(settings).values({ key: TRANSITIVE_PARENTS_KEY, value: parents })
+      .onConflictDoUpdate({ target: settings.key, set: { value: sql`${settings.value} || ${JSON.stringify(parents)}::jsonb`, updatedAt: at } });
     await tx.insert(dependencyScans).values({
       repoId: repo.id, lockfilePath, lockfileSha: sha, packageCount: deps.length, scannedAt: at, queriedAt: at,
       error: null, note: note ? clip(note, 300) : null, updatedAt: at,
@@ -458,7 +465,7 @@ export type AppDepsView = {
   // Automatic security fixes: Watchbell's update PRs of the last 14 days and their watcher stage, newest first.
   prs?: { number: number; stage: string; stageText: string | null; fullName: string; openedAt: Date }[];
   // 1.8.8: Fix transitive packages in a PR (lib/data/deps-transitive.ts transitiveView; the app page adds it).
-  transitive?: { fixable: number; majorOnly?: string[]; pinned?: string[]; blocker: string | null; waiting: boolean; outcome: { at: Date; text: string; pr?: number } | null; progress?: TransitiveProgress | null; running?: boolean; openPr?: number | null };
+  transitive?: { fixable: number; majorOnly?: string[]; pinned?: string[]; viaParents?: { package: string; parents: string[] }[]; blocker: string | null; waiting: boolean; outcome: { at: Date; text: string; pr?: number } | null; progress?: TransitiveProgress | null; running?: boolean; openPr?: number | null };
 };
 
 export async function appDepsView(appId: string): Promise<AppDepsView> {
@@ -507,7 +514,7 @@ export async function scanAppNow(appId: string, opts: FetchOpts = {}): Promise<{
 }
 
 // ---- alerts and proposals ----
-export type DepFactVuln = { package: string; installedVersion: string; fixedVersion: string | null; severity: DepSeverity; summary: string; dev: boolean; direct: boolean };
+export type DepFactVuln = { package: string; installedVersion: string; fixedVersion: string | null; severity: DepSeverity; summary: string; dev: boolean; direct: boolean; waiting: boolean };
 export type AppDeps = { appId: string; repoId: string; error: string | null; vulns: DepFactVuln[] };
 
 // The scanned apps among these (their linked repository has a scan row) and their open vulnerabilities. One read of the
@@ -523,7 +530,18 @@ export async function loadAppDeps(appIds: string[]): Promise<AppDeps[]> {
     repoId: dependencyVulns.repoId, package: dependencyVulns.package, installedVersion: dependencyVulns.installedVersion, fixedVersion: dependencyVulns.fixedVersion,
     severity: dependencyVulns.severity, summary: dependencyVulns.summary, dev: dependencyVulns.dev, direct: dependencyVulns.direct,
   }).from(dependencyVulns).where(and(inArray(dependencyVulns.repoId, [...new Set(scanned.map((s) => s.repoId))]), isNull(dependencyVulns.resolvedAt))).limit(MAX_OPEN * 5);
-  return scanned.map((s) => ({ appId: s.appId, repoId: s.repoId, error: s.error, vulns: rows.filter((r) => r.repoId === s.repoId).map((r) => ({ package: r.package, installedVersion: r.installedVersion, fixedVersion: r.fixedVersion, severity: r.severity, summary: r.summary, dev: r.dev, direct: r.direct })) }));
+  // 1.9.1: an advisory waits (nothing to apply yet) when it has no fixed version, or this app's last transitive fix left
+  // its (transitive) package open.
+  const [outcomeRow] = await db().select({ value: settings.value }).from(settings).where(eq(settings.key, TRANSITIVE_OUTCOME_KEY)).limit(1);
+  const outcomes = outcomeRow?.value && typeof outcomeRow.value === "object" ? outcomeRow.value as Record<string, { open?: unknown }> : {};
+  const leftOpen = (appId: string): string[] => { const o = outcomes[appId]?.open; return Array.isArray(o) ? o.filter((n): n is string => typeof n === "string") : []; };
+  return scanned.map((s) => {
+    const open = leftOpen(s.appId);
+    return { appId: s.appId, repoId: s.repoId, error: s.error, vulns: rows.filter((r) => r.repoId === s.repoId).map((r) => ({
+      package: r.package, installedVersion: r.installedVersion, fixedVersion: r.fixedVersion, severity: r.severity, summary: r.summary, dev: r.dev, direct: r.direct,
+      waiting: r.fixedVersion === null || (!r.direct && open.includes(r.package)),
+    })) };
+  });
 }
 
 // For the office's proposal rule: the apps whose open advisories have an upgrade the PR can make (a direct npm package

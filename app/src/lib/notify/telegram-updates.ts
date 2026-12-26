@@ -34,6 +34,8 @@ export type UpdateDeps = {
   redeem: (code: string, telegramUserId: string, now: Date) => Promise<"linked" | "wrong" | "expired">;
   seen: (chat: { id: string; label: string }, now: Date) => Promise<void>;
   onCallback: CallbackHandler | null;
+  // 1.9.1: the core "Silence until resolved" buttons, tried before onCallback; true when it took the tap.
+  onSilence?: ((q: TelegramCallback, ctx: { client: BotClient; owner: TelegramOwner; now: Date }) => Promise<boolean>) | null;
   lang?: () => Promise<NotifyLang>; // default: the saved notify.language
 };
 
@@ -67,13 +69,14 @@ export async function handleUpdate(u: TgUpdate, deps: UpdateDeps, now = new Date
       await deps.client.answer(q.id, await say("notYou"));
       return;
     }
+    const cb: TelegramCallback = { queryId: q.id, data: q.data, chatId: msg.chat.id, messageId: msg.message_id };
+    const ctx = { client: deps.client, owner: { memberId: owner.memberId, userId: owner.userId }, now };
+    if (deps.onSilence && (await deps.onSilence(cb, ctx))) return;
     if (!deps.onCallback) {
       await deps.client.answer(q.id, await say("notActive"));
       return;
     }
-    await deps.onCallback({ queryId: q.id, data: q.data, chatId: msg.chat.id, messageId: msg.message_id }, {
-      client: deps.client, owner: { memberId: owner.memberId, userId: owner.userId }, now,
-    });
+    await deps.onCallback(cb, ctx);
   } catch (e) {
     console.warn("telegram webhook: handling the update failed:", e instanceof Error ? e.name : "error");
   }

@@ -15,7 +15,7 @@ const lock = (pkgs: Record<string, string>) =>
 describe("transitive fix planning (1.8.8)", () => {
   it("targets transitive rows with a fix, valid names only, sorted, at most 50", () => {
     expect(transitiveTargets([v("minimatch", "11.0.4", "11.0.7"), v("next", "16.0.0", "16.4.6", { direct: true }), v("glob", "14.0.3", "14.0.6"), v("ws", "8.0.0", null), v("JSONStream", "1.3.1", "1.3.5"), v("bad name", "1.0.0", "1.0.1")]))
-      .toEqual({ names: ["JSONStream", "glob", "minimatch"], more: 0, majorOnly: [], pinned: [] });
+      .toEqual({ names: ["JSONStream", "glob", "minimatch"], more: 0, majorOnly: [], pinned: [], viaParents: [], packages: 3 });
     const many = Array.from({ length: 60 }, (_, i) => v(`p${String(i).padStart(2, "0")}`, "1.0.0", "1.0.1"));
     expect(transitiveTargets(many)).toMatchObject({ more: 10 });
     expect(transitiveTargets(many).names).toHaveLength(50);
@@ -25,17 +25,51 @@ describe("transitive fix planning (1.8.8)", () => {
   // range, so a fix on another release line can't come from a lockfile-only PR. Those names are said, not offered.
   it("leaves out a package whose fix is only on another major (0.x: minor), and names it", () => {
     expect(transitiveTargets([v("minimatch", "10.2.3", "11.0.8", { dev: true }), v("glob", "14.0.3", "14.0.6"), v("tiny", "0.3.1", "0.4.0")]))
-      .toEqual({ names: ["glob"], more: 0, majorOnly: ["minimatch", "tiny"], pinned: [] });
+      .toEqual({ names: ["glob"], more: 0, majorOnly: ["minimatch", "tiny"], pinned: [], viaParents: [], packages: 1 });
     // One advisory on its own line is enough to offer it; then it isn't in majorOnly.
     expect(transitiveTargets([v("minimatch", "10.2.3", "11.0.8", { vulnId: "a" }), v("minimatch", "10.2.3", "10.2.5", { vulnId: "b" })]))
-      .toEqual({ names: ["minimatch"], more: 0, majorOnly: [], pinned: [] });
+      .toEqual({ names: ["minimatch"], more: 0, majorOnly: [], pinned: [], viaParents: [], packages: 1 });
   });
 
   // 15 Dec 2026 (dashboard-portfolio after PR #5): minimatch 11.0.8 → 11.0.10 is on the same line, but package.json pins
   // it with "overrides", so the card offered a button whose request was then refused. A pinned name is said, not offered.
   it("leaves out names pinned by overrides and names them (before the major-line rule)", () => {
     expect(transitiveTargets([v("minimatch", "11.0.8", "11.0.10"), v("glob", "14.0.3", "14.0.6"), v("brace-expansion", "4.0.0", "5.0.1")], ["minimatch", "brace-expansion"]))
-      .toEqual({ names: ["glob"], more: 0, majorOnly: [], pinned: ["brace-expansion", "minimatch"] });
+      .toEqual({ names: ["glob"], more: 0, majorOnly: [], pinned: ["brace-expansion", "minimatch"], viaParents: [], packages: 1 });
+  });
+
+  // 1.9.1 (owner 26 Dec: parse5 7.3.0 → 8.1.1 kept alerting two apps although it looked unfixable): the
+  // fix is on another major, but newer parents inside their own ranges take it (hast-util-raw 9.2.2 needs parse5 ^8).
+  // So the package goes out with its recorded parents, and the card can say which parents carry it.
+  it("sends a package whose fix is on another major together with its recorded parents", () => {
+    const parents = { parse5: ["hast-util-raw", "hast-util-from-html"] };
+    expect(transitiveTargets([v("parse5", "7.3.0", "8.1.1"), v("glob", "14.0.3", "14.0.6"), v("tiny", "0.3.1", "0.4.0")], [], parents))
+      .toEqual({ names: ["glob", "hast-util-from-html", "hast-util-raw", "parse5"], more: 0, majorOnly: ["tiny"], pinned: [],
+        viaParents: [{ package: "parse5", parents: ["hast-util-from-html", "hast-util-raw"] }], packages: 2 });
+  });
+  // Final review #2: the 50-name cap never sends parents without their package; a group that doesn't fit waits whole.
+  it("keeps a package and its parents together under the 50-name cap", () => {
+    const parents = { semver: Array.from({ length: 45 }, (_, i) => `a-parent-${String(i).padStart(2, "0")}`) };
+    const same = Array.from({ length: 10 }, (_, i) => v(`b-pkg-${i}`, "1.0.0", "1.0.1"));
+    const r = transitiveTargets([v("semver", "5.7.1", "7.5.2"), ...same], [], parents);
+    expect(r.names).toHaveLength(10);
+    expect(r.names.some((n) => n.startsWith("a-parent"))).toBe(false);
+    expect(r.more).toBe(1);
+    expect(r.viaParents).toEqual([]);
+    expect(r.packages).toBe(10);
+    const small = transitiveTargets([v("parse5", "7.3.0", "8.1.1")], [], { parse5: ["hast-util-raw", "hast-util-from-html"] });
+    expect(small).toMatchObject({ packages: 1, names: ["hast-util-from-html", "hast-util-raw", "parse5"] });
+  });
+
+  it("never sends a parent pinned by overrides; with no parent left the package stays major-only", () => {
+    expect(transitiveTargets([v("parse5", "7.3.0", "8.1.1")], ["hast-util-raw"], { parse5: ["hast-util-raw", "hast-util-from-html"] }))
+      .toMatchObject({ names: ["hast-util-from-html", "parse5"], viaParents: [{ package: "parse5", parents: ["hast-util-from-html"] }] });
+    expect(transitiveTargets([v("parse5", "7.3.0", "8.1.1")], ["hast-util-raw"], { parse5: ["hast-util-raw"] }))
+      .toMatchObject({ names: [], majorOnly: ["parse5"], viaParents: [] });
+    // A same-line fix doesn't drag its parents along.
+    expect(transitiveTargets([v("glob", "14.0.3", "14.0.6")], [], { glob: ["rimraf"] })).toMatchObject({ names: ["glob"], viaParents: [] });
+    // Bad parent names are dropped.
+    expect(transitiveTargets([v("parse5", "7.3.0", "8.1.1")], [], { parse5: ["bad name", "../x", "ok-parent"] })).toMatchObject({ names: ["ok-parent", "parse5"] });
   });
 
   it("lists every name package.json pins with overrides", () => {

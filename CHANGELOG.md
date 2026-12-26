@@ -2,6 +2,35 @@
 
 All notable changes to Watchbell are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.9.1
+
+Vulnerable-package alerts you can act on, and a quieter Telegram.
+
+### Added
+
+- **Transitive fixes in a new major version:** when a transitive package is fixed only in a new major (for example
+  `parse5` 7.3.0, fixed in 8.1.1), **Fix transitive packages in a PR** also updates the packages that depend on it,
+  read from `package-lock.json` at the last scan. A newer release of a parent inside its own range often takes the
+  fixed major (`hast-util-raw` 9.2.2 asks for `parse5 ^8`), so one lockfile update moves both. The card names those
+  parents and counts only the vulnerable packages. A package and its parents always go out together under the 50-name
+  limit. See [Auto-actions › Fixing transitive packages](docs/auto-actions.md#fixing-transitive-packages).
+- **Silence buttons on Telegram:** each opened or repeated alert on a Telegram notice gets **🔕 Silence: <name>** (the
+  first four, in the message's order), which silences it until it resolves and is recorded in the audit log. They show
+  where the approval buttons can be turned on (the Telegram updates switch and your linked account). If Telegram refuses
+  the buttons, the notice goes out without them. See [Notifications › Silence buttons](docs/notifications.md#silence-buttons-191).
+
+### Changed
+
+- **A vulnerable-package alert with nothing to apply yet repeats once a day,** not every 6 hours, and says so ("Nothing
+  to apply yet, so Watchbell repeats this once a day."). An advisory waits when it has no fixed version, or the last
+  transitive fix left its package open (including a run that had nothing to push). A new advisory still notifies at once.
+- **Add an app:** the "Render, Fly, Cloudflare, a VPS agent" card is greyed out and says **Coming later**.
+
+### Upgrading
+
+Nothing to do: no migrations, and the workflow in your actions repository is unchanged. The parents are recorded at the
+next dependency scan of each repository (Scan now on an app's Dependencies card does it at once).
+
 ## 1.9.0
 
 Any language, any host: apps that aren't on Vercel, with dependency advisories and deploys from GitHub Actions.

@@ -4,7 +4,7 @@
 import { RULES, type RuleConfig, type RuleKey } from "./catalog";
 import { bodyFailure } from "@/lib/monitors";
 import { computeBreaches, computeLimits } from "@/lib/databases/compute-metrics";
-import { alertLevel, alertMessage } from "@/lib/deps/plan";
+import { alertLevel, alertMessage, nothingToApply } from "@/lib/deps/plan";
 import { frameworkMessage } from "@/lib/deps/framework";
 import { worstSeverity } from "@/lib/security/rules";
 import type { DbFact, Facts } from "./facts";
@@ -14,6 +14,9 @@ export type Observation = {
   title: string; message: string; provider: string | null; sampleAt: Date | null;
   // Stage 9 slice 5: an observation may ask for a higher severity than the rule's default (lifecycle.ts openSeverity).
   severity?: "critical";
+  // 1.9.1: how long after a notice the next repeat may go (default REPEAT_MS); VulnerableDependency asks for a day when
+  // nothing in it can be fixed yet.
+  repeatMs?: number;
 };
 
 const DAY = 86_400_000;
@@ -150,7 +153,8 @@ const EVALUATORS: Record<RuleKey, Ev> = {
     if (d.error) return [o];
     const level = alertLevel(d.vulns);
     if (!level) return [{ ...o, status: "ok" as const, message: `${app.name} has no moderate, high or critical dependency advisories.` }];
-    return [{ ...o, status: "firing" as const, message: alertMessage(d.vulns), ...(level === "critical" ? { severity: "critical" as const } : {}) }];
+    const waiting = nothingToApply(d.vulns);
+    return [{ ...o, status: "firing" as const, message: alertMessage(d.vulns, { waiting }), ...(level === "critical" ? { severity: "critical" as const } : {}), ...(waiting ? { repeatMs: DAY } : {}) }];
   }) : null,
   // Watchbell 1.2: one subject per checked, watched app. "vulnerable" with findings fires (critical when one is); "ok"
   // resolves; a check that couldn't read the version or reach OSV.dev ("unknown", "error") says nothing new.

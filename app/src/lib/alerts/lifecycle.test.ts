@@ -83,6 +83,20 @@ describe("planAlerts", () => {
     expect(planAlerts([forever], [obs()], ev(["MonitorDown"]), rules, ctx()).touch[0].pending).toBeUndefined();
   });
 
+  // 1.9.1 (owner 26 Dec: parse5 notices every 6 hours "padahal udah ga bisa di fix"): an observation can ask for a longer
+  // repeat (VulnerableDependency when nothing can be fixed yet); the open notice is unchanged.
+  it("repeats after the observation's own interval when it gives one", () => {
+    const vd = (h: number) => alert({ ruleKey: "VulnerableDependency", subject: "a1", lastNotifiedAt: new Date(now.getTime() - h * 3_600_000) });
+    const o = obs({ rule: "VulnerableDependency", subject: "a1", repeatMs: 24 * 3_600_000 });
+    expect(planAlerts([vd(6)], [o], ev(["VulnerableDependency"]), rules, ctx()).touch[0].pending).toBeUndefined();
+    expect(planAlerts([vd(23.9)], [o], ev(["VulnerableDependency"]), rules, ctx()).touch[0].pending).toBeUndefined();
+    expect(planAlerts([vd(24)], [o], ev(["VulnerableDependency"]), rules, ctx()).touch[0].pending).toBe("repeat");
+    // Without it: every 6 hours, as before.
+    expect(planAlerts([vd(6)], [obs({ rule: "VulnerableDependency", subject: "a1" })], ev(["VulnerableDependency"]), rules, ctx()).touch[0].pending).toBe("repeat");
+    // A new alert still opens with a notice at once.
+    expect(planAlerts([], [o], ev(["VulnerableDependency"]), rules, ctx()).open[0]).toMatchObject({ pending: "open" });
+  });
+
   it("resolves a sampled rule only after 2 passing evaluations with newer checks", () => {
     const a = alert({ okStreak: 0, lastSampleAt: min(1) });
     const one = planAlerts([a], [obs({ status: "ok" })], ev(["MonitorDown"]), rules, ctx());

@@ -108,6 +108,39 @@ export function parsePackageLock(text: string): Dep[] | null {
   return null;
 }
 
+// 1.9.1: the packages that depend on each of `names` (their immediate parents), from an npm package-lock.json, so a
+// transitive fix whose fixed version is on another major can update the parents too. v2/v3 read each entry's
+// dependencies, optionalDependencies and peerDependencies; v1 its requires. The root and links are no parent. Names
+// with no parent are left out; unreadable text gives {}.
+export function lockfileParents(text: string, names: readonly string[]): Record<string, string[]> {
+  const want = new Set(names);
+  const found = new Map<string, Set<string>>();
+  const add = (child: string, parent: string) => { if (want.has(child) && parent !== child) (found.get(child) ?? found.set(child, new Set()).get(child)!).add(parent); };
+  const j = want.size ? parseJson(text) : null;
+  if (isObj(j) && isObj(j.packages)) {
+    for (const [path, v] of Object.entries(j.packages)) {
+      if (!path || !isObj(v) || v.link === true) continue;
+      const parent = typeof v.name === "string" && path.includes("node_modules/") ? v.name : nameFromPath(path);
+      if (!parent) continue;
+      for (const key of ["dependencies", "optionalDependencies", "peerDependencies"]) {
+        const deps = v[key];
+        if (isObj(deps)) for (const child of Object.keys(deps)) add(child, parent);
+      }
+    }
+  } else if (isObj(j) && isObj(j.dependencies)) {
+    const walk = (deps: Obj, depth: number) => {
+      if (depth > 40) return;
+      for (const [parent, v] of Object.entries(deps)) {
+        if (!isObj(v)) continue;
+        if (isObj(v.requires)) for (const child of Object.keys(v.requires)) add(child, parent);
+        if (isObj(v.dependencies)) walk(v.dependencies, depth + 1);
+      }
+    };
+    walk(j.dependencies, 0);
+  }
+  return Object.fromEntries([...found].filter(([, p]) => p.size).map(([child, p]) => [child, [...p].sort()]));
+}
+
 const unquote = (s: string) => s.trim().replace(/^['"]|['"]$/g, "");
 
 // A pnpm package key → name and version. v9 "next@16.0.0", v6 "/next@14.0.0(react@18.2.0)", v5 "/next/12.0.0_react@17".

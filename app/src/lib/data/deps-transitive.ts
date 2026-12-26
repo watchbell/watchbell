@@ -8,7 +8,8 @@ import { productionMismatch, scannedBranch } from "@/lib/deps/branch";
 import { inDir } from "@/lib/deps/root-dir";
 import { OPEN_STAGES, type PrStage, stageLine } from "@/lib/deps/pr-watch";
 import {
-  copiesOf, isTransitivePr, npmLockVersion, OVERRIDE_PINS_KEY, pinnedByOverrides, transitiveBranch, transitiveOutcome, transitivePrBody, transitiveTargets, transitiveTitle, type TransitiveVuln,
+  copiesOf, isTransitivePr, npmLockVersion, OVERRIDE_PINS_KEY, pinnedByOverrides, TRANSITIVE_OUTCOME_KEY, TRANSITIVE_PARENTS_KEY, transitiveBranch, transitiveOutcome, transitivePrBody, transitiveTargets, transitiveTitle,
+  type TransitiveVuln, type ViaParents,
 } from "@/lib/deps/transitive";
 import { type OutcomeKind, type StepsPr, type TransitiveProgress, transitiveSteps } from "@/lib/deps/transitive-steps";
 import { DEPS_COPY } from "@/lib/copy/edition";
@@ -26,7 +27,7 @@ import { loadPrTarget, NEED_WRITE_TOKEN, prBase, writeAccount } from "./deps-pr"
 
 export const PENDING_KEY = "deps.transitivePending";
 export const LATE_KEY = "deps.transitiveLate";
-export const OUTCOME_KEY = "deps.transitiveOutcome";
+export const OUTCOME_KEY = TRANSITIVE_OUTCOME_KEY;
 
 // dir: the app's folder, which the PR title names (final review I3; older entries without it use the lockfile's).
 export type Pending = { appId: string; repoId: string; base: string; sha: string; lockfile: string; dir?: string | null; names: string[]; at: string };
@@ -57,6 +58,16 @@ export async function claimPending(key: string, entry: Pending, now = new Date()
 
 export async function dropSetting(key: string, field: string, now = new Date()): Promise<void> {
   await db().update(settings).set({ value: sql`${settings.value} - ${field}`, updatedAt: now }).where(eq(settings.key, key));
+}
+
+// 1.9.1: one repository's recorded parents ({ package: [names] }) out of the deps.transitiveParents setting; anything
+// malformed counts as no parent.
+export function parentsOfRepo(all: Record<string, unknown>, repoId: string): Record<string, string[]> {
+  const mine = all[repoId];
+  if (!mine || typeof mine !== "object" || Array.isArray(mine)) return {};
+  return Object.fromEntries(Object.entries(mine as Record<string, unknown>)
+    .map(([k, v]) => [k, Array.isArray(v) ? v.filter((n): n is string => typeof n === "string") : []] as const)
+    .filter(([, v]) => v.length));
 }
 
 export async function readSetting<T>(key: string): Promise<Record<string, T>> {
@@ -108,7 +119,8 @@ export async function requestTransitiveFix(appId: string, repoId: string, o: Fet
   if (waiting.some((p) => p && p.repoId === repoId && p.lockfile === lockfile)) {
     return no(`Another app of ${target.fullName} that uses ${lockfile} is already waiting for GitHub Actions. Ask again when it finishes.`);
   }
-  const targets = transitiveTargets(await openTransitiveVulns(repoId));
+  const vulns = await openTransitiveVulns(repoId);
+  const targets = transitiveTargets(vulns, [], parentsOfRepo(await readSetting<unknown>(TRANSITIVE_PARENTS_KEY), repoId));
   let names = targets.names;
   const { more } = targets;
   if (!names.length) return no("Nothing to fix: no transitive package has a fixed version for its open advisories.");
@@ -221,7 +233,9 @@ export async function settleTransitive(now: Date, deadline: number, d: SettleDep
   const o: FetchOpts = { timeoutMs: 8_000 };
   const timeLeft = () => deadline - Date.now() > 5_000;
   // 1.8.9: the kind says on which step the card's progress stops (transitive-steps.ts).
-  const outcome = (appId: string, kind: OutcomeKind, text: string, pr?: number) => d.put(OUTCOME_KEY, appId, { at: now.toISOString(), kind, text, ...(pr ? { pr } : {}) });
+  // 1.9.1: `open` = the advisory packages this fix left open (their alert then says nothing can be applied yet).
+  const outcome = (appId: string, kind: OutcomeKind, text: string, pr?: number, open?: string[]) =>
+    d.put(OUTCOME_KEY, appId, { at: now.toISOString(), kind, text, ...(pr ? { pr } : {}), ...(open ? { open } : {}) });
 
   for (const [key, p] of Object.entries(pending)) {
     if (!timeLeft()) break;
@@ -248,7 +262,11 @@ export async function settleTransitive(now: Date, deadline: number, d: SettleDep
       if (!head.data) {
         if (now.getTime() - Date.parse(p.at) < ACTIONS_WAIT_MS) continue;
         // 1.8.10 (1.8.8 deferred minor M5): where to look when every run fails (the 4 Dec case: a renamed secret).
-        await outcome(p.appId, "no-push", `GitHub Actions didn't push a change (nothing to update, or the run failed: see the actions repository's runs). If every run fails, copy the workflow again from ${DEPS_COPY.lockfileSettings} and check its secret name.`);
+        // 1.9.1 final review #1: `npm update` moving nothing pushes nothing, so the advisory packages it was sent for
+        // wait from here (a failed run looks the same; its outcome text says where to look).
+        const sent = new Set(p.names);
+        const waitingNow = [...new Set((await d.vulns(p.repoId)).filter((v) => sent.has(v.package)).map((v) => v.package))].sort();
+        await outcome(p.appId, "no-push", `GitHub Actions didn't push a change (nothing to update, or the run failed: see the actions repository's runs). If every run fails, copy the workflow again from ${DEPS_COPY.lockfileSettings} and check its secret name.`, undefined, waitingNow);
         await d.put(LATE_KEY, key, p);
         await d.drop(PENDING_KEY, key);
         out.expired++;
@@ -260,11 +278,12 @@ export async function settleTransitive(now: Date, deadline: number, d: SettleDep
       const vulns = (await d.vulns(p.repoId)).filter((v) => names.has(v.package));
       const result = transitiveOutcome(vulns, copiesOf(before.data, names), copiesOf(after.data, names));
       const dir = p.dir !== undefined ? p.dir : dirOf(p.lockfile);
+      const leftOpen = [...new Set(result.open.map((x) => x.package))].sort();
       if (!result.fixed.length) {
         const del = await d.deleteBranch(token, k.fullName, k.branch, o);
         await outcome(p.appId, "nothing", del.ok
           ? "Nothing to change: the fixes are outside the parents' ranges. Watchbell deleted its branch."
-          : `Nothing to change: the fixes are outside the parents' ranges. Delete branch ${k.branch} on GitHub.`);
+          : `Nothing to change: the fixes are outside the parents' ranges. Delete branch ${k.branch} on GitHub.`, undefined, leftOpen);
         await d.drop(PENDING_KEY, key);
         if (del.ok) out.deleted++;
         continue;
@@ -289,7 +308,7 @@ export async function settleTransitive(now: Date, deadline: number, d: SettleDep
         packages: result.fixed.map((f) => f.package), auto: false, stage: "checks", stageText: stageLine(pr.data.number, "checks"),
       }).then(() => true, () => { console.warn("deps/transitive: recording the PR failed; trying again next round"); return false; });
       if (!recorded) continue;
-      await outcome(p.appId, "opened", `Pull request #${pr.data.number} opened: ${plural(result.fixed.length, "package")} fixed.`, pr.data.number);
+      await outcome(p.appId, "opened", `Pull request #${pr.data.number} opened: ${plural(result.fixed.length, "package")} fixed.`, pr.data.number, leftOpen);
       await d.drop(PENDING_KEY, key);
       out.opened++;
     } catch (e) {
@@ -340,20 +359,22 @@ export type TransitiveView = {
   majorOnly: string[];
   // …and those package.json pins with "overrides" (read at scan time): change the override instead.
   pinned: string[];
+  // 1.9.1: packages fixed only on another major that go out with their recorded parents (the card names the parents).
+  viaParents: ViaParents[];
   // 1.8.9: the steps of the newest run (null: nothing to show), and whether one is still moving (hides the button).
   progress: TransitiveProgress | null; running: boolean;
   // Deferred minor M2: the fix's PR while it is still open on GitHub after the watcher stopped (ready, failed, timed
   // out): a new request would be refused, so the card says to merge or close it instead of offering the button.
   openPr: number | null;
 };
-type Outcome = { at: string; text: string; pr?: number; kind?: OutcomeKind };
+type Outcome = { at: string; text: string; pr?: number; kind?: OutcomeKind; open?: string[] };
 const OUTCOME_SHOWN_MS = 86_400_000;
 // Stopped by the watcher but still open on GitHub until it notices a merge or a close.
 const STILL_OPEN: readonly PrStage[] = ["ready-manual", "failed", "timeout"];
 
 // Pure: what the card shows for one app. The first blocker wins: the token, the actions repository, the lockfile kind.
 export function transitiveViewOf(o: {
-  appId: string; vulns: TransitiveVuln[]; lockfilePath: string | null; writeConnected: boolean; actionsRepo: string | null; pinned?: string[];
+  appId: string; vulns: TransitiveVuln[]; lockfilePath: string | null; writeConnected: boolean; actionsRepo: string | null; pinned?: string[]; parents?: Record<string, string[]>;
   pending: Record<string, Pending>; outcomes: Record<string, Outcome>; pr: StepsPr | null; repoFullName: string; now: Date;
 }): TransitiveView {
   const blocker = !o.writeConnected ? NEED_WRITE_TOKEN : !o.actionsRepo ? NO_ACTIONS : !isPackageLock(o.lockfilePath) ? NPM_ONLY : null;
@@ -369,16 +390,17 @@ export function transitiveViewOf(o: {
     outcome: shown ? { at: at!, text: last.text, ...(last.pr ? { pr: last.pr } : {}), ...(last.kind ? { kind: last.kind } : {}) } : null,
     actionsRepo: o.actionsRepo, repoFullName: o.repoFullName, now: o.now,
   });
-  const targets = transitiveTargets(o.vulns, o.pinned ?? []);
+  const targets = transitiveTargets(o.vulns, o.pinned ?? [], o.parents ?? {});
   const running = !!mine || (!!o.pr && OPEN_STAGES.includes(o.pr.stage));
   const openPr = o.pr && STILL_OPEN.includes(o.pr.stage) ? o.pr.number : null;
   // 15 Dec 2026: with no transitive advisory open, a finished run (nothing waiting, no PR still open) is history: its
   // steps go, so a clean scan looks clean instead of showing yesterday's red step for a day.
   const settled = !running && openPr === null && !o.vulns.some((v) => !v.direct);
   return {
-    fixable: targets.names.length,
+    fixable: targets.packages,
     majorOnly: targets.majorOnly,
     pinned: targets.pinned,
+    viaParents: targets.viaParents,
     blocker,
     waiting: !!mine,
     outcome: shown ? { at: at!, text: last.text, ...(last.pr ? { pr: last.pr } : {}) } : null,
@@ -411,13 +433,14 @@ export async function latestTransitivePr(repoId: string, appId: string): Promise
 export async function transitiveView(
   appId: string, v: { vulns: (TransitiveVuln & { ecosystem?: Ecosystem })[]; lockfilePath: string | null; writeConnected: boolean; repo: { id: string; fullName: string } }, now = new Date(),
 ): Promise<TransitiveView> {
-  const [pending, outcomes, actionsRepo, pr, pins] = await Promise.all([
+  const [pending, outcomes, actionsRepo, pr, pins, parentsAll] = await Promise.all([
     readSetting<Pending>(PENDING_KEY), readSetting<Outcome>(OUTCOME_KEY), readActionsRepo(), latestTransitivePr(v.repo.id, appId), readSetting<unknown>(OVERRIDE_PINS_KEY),
+    readSetting<unknown>(TRANSITIVE_PARENTS_KEY),
   ]);
   const mine = pins[v.repo.id];
   const pinned = Array.isArray(mine) ? mine.filter((n): n is string => typeof n === "string") : [];
   const vulns = v.vulns.filter((x) => (x.ecosystem ?? "npm") === "npm");
-  return transitiveViewOf({ appId, vulns, lockfilePath: v.lockfilePath, writeConnected: v.writeConnected, actionsRepo, pinned, pending, outcomes, pr, repoFullName: v.repo.fullName, now });
+  return transitiveViewOf({ appId, vulns, lockfilePath: v.lockfilePath, writeConnected: v.writeConnected, actionsRepo, pinned, parents: parentsOfRepo(parentsAll, v.repo.id), pending, outcomes, pr, repoFullName: v.repo.fullName, now });
 }
 
 // The app's linked repository (the card's button names only the app).

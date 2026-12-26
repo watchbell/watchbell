@@ -30,7 +30,9 @@ export type LinkFact = { appId: string; dbId: string };
 // moderate advisory rings too.
 export type DepFact = {
   appId: string; error: string | null;
-  vulns: { package: string; installedVersion: string; fixedVersion: string | null; severity: "critical" | "high" | "moderate" | "low" | "unknown"; summary: string; dev: boolean; direct?: boolean }[];
+  vulns: { package: string; installedVersion: string; fixedVersion: string | null; severity: "critical" | "high" | "moderate" | "low" | "unknown"; summary: string; dev: boolean; direct?: boolean;
+    // 1.9.1: nothing to apply yet (no fixed version, or the last transitive fix left this package open).
+    waiting?: boolean }[];
 };
 
 // Watchbell 1.2: a watched app's last Next.js security check (ops.app_security, lib/data/security-db.ts frameworkFacts).

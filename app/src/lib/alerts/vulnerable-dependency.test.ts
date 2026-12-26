@@ -14,6 +14,22 @@ const facts = (deps: DepFact[] | null): Facts => ({
 const ctx = { now, collectorStale: false, mutedApps: new Map<string, string>(), incidents: new Map<string, string>(), maintenance: new Set<string>() };
 
 describe("VulnerableDependency", () => {
+  // 1.9.1 (owner 26 Dec): when nothing in the alert can be applied yet (no fixed version, or the last transitive fix left
+  // the package open), it says so and repeats once a day instead of every 6 hours.
+  it("waiting advisories only: says nothing can be applied yet and repeats once a day", () => {
+    const one = (deps: DepFact["vulns"]) => evaluate(facts([{ appId: APP, error: null, vulns: deps }]), [rule]).observations[0];
+    const waiting = one([v({ package: "parse5", installedVersion: "7.3.0", fixedVersion: "8.1.1", waiting: true }), v({ package: "x", severity: "critical", dev: true })]);
+    expect(waiting).toMatchObject({ status: "firing", repeatMs: 86_400_000 });
+    expect(waiting.message).toBe("1 vulnerable package (1 high): parse5 7.3.0 → 8.1.1. Nothing to apply yet, so Watchbell repeats this once a day.");
+    const mixed = one([v({ package: "parse5", installedVersion: "7.3.0", fixedVersion: "8.1.1", waiting: true }), v()]);
+    expect(mixed.repeatMs).toBeUndefined();
+    expect(mixed.message).not.toContain("Nothing to apply yet");
+    // Long lists keep the whole sentence inside 300 characters.
+    const many = one(Array.from({ length: 12 }, (_, i) => v({ package: `package-with-a-long-name-${i}`, waiting: true })));
+    expect(many.message.length).toBeLessThanOrEqual(300);
+    expect(many.message.endsWith(" Nothing to apply yet, so Watchbell repeats this once a day.")).toBe(true);
+  });
+
   it("isn't evaluated before any scan", () => {
     expect(evaluate(facts(null), [rule]).evaluated.has("VulnerableDependency")).toBe(false);
   });

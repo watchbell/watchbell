@@ -239,6 +239,11 @@ packages have a fixed version.
 - Watchbell asks your actions repository (Settings › Lockfile) to run
   `npm update <names> --package-lock-only --ignore-scripts` on a new `watchpost/deps-…` branch. Production and dev-only
   packages go together, at most 50 names a request.
+- **A fix in a new major version (1.9.1):** when a package is fixed only in a new major (for example `parse5` 7.3.0,
+  fixed in 8.1.1), the request also names the packages that depend on it, read from `package-lock.json` at the last
+  scan. A newer release of a parent inside its own range often takes the fixed major (`hast-util-raw` 9.2.2 asks for
+  `parse5 ^8`), so one lockfile update moves both. The card names those parents. If the parents' newest releases still
+  ask for the old major, the outcome says nothing changed and the package stays open.
 - A few minutes later Watchbell reads the lockfile it pushed and opens **one pull request per app** that changes only
   `package-lock.json`. It lists each package `before → after` with its advisories, and what is still open:
   **needs its parent updated** (the fix is outside the range the parent package allows) or **partly fixed** (some

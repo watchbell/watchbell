@@ -19,7 +19,8 @@ Anda.
 
 Buka **Hosting › Add an app** (di menu, di bawah Apps; untuk operator dan owner). Dari tiga kartu di atas, **Add by
 address** adalah formnya. **Vercel** menjelaskan bahwa project Vercel tetap datang dari sync di Connections, dan
-**Render, Fly, Cloudflare, a VPS agent** menjelaskan bahwa membaca API milik host itu sendiri adalah langkah berikutnya.
+**Render, Fly, Cloudflare, a VPS agent** abu-abu dan bertuliskan **Coming later**: membaca API milik host itu sendiri
+adalah langkah berikutnya.
 
 - **Name**: paling banyak 60 karakter.
 - **Address**: alamat `https://` publik, misalnya `https://my-app.example.com`. Yang disimpan hanya origin-nya: host

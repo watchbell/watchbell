@@ -29,7 +29,7 @@ docker logs watchbell 2>&1 | grep "setup code"
 Buka http://localhost:3100/setup, masukkan kodenya, lalu buat akun owner ([Pertama kali](first-run.md) menjelaskan
 sisanya). Kodenya berlaku 24 jam; restart menggantinya dengan kode baru.
 
-Tag: `latest`, satu rilis seperti `1.9.0`, dan `1.9` (`1.9.x` terbaru). Di server, pakai tag rilis supaya upgrade
+Tag: `latest`, satu rilis seperti `1.9.1`, dan `1.9` (`1.9.x` terbaru). Di server, pakai tag rilis supaya upgrade
 terjadi saat Anda memilihnya.
 
 Pengaturan yang biasanya ada di `.env` juga bisa diberikan dengan `-e`, misalnya `-e WATCHBELL_TIMEZONE=Asia/Jakarta`.
@@ -43,7 +43,7 @@ belakang proxy), isi `WATCHBELL_SITE_URL` dengan alamat itu, dan kalau ada rever
 ```yaml
 services:
   watchbell:
-    image: ghcr.io/watchbell/watchbell:1.9.0
+    image: ghcr.io/watchbell/watchbell:1.9.1
     restart: unless-stopped
     ports:
       - "3100:3100"
@@ -101,7 +101,7 @@ spec:
       enableServiceLinks: false
       containers:
         - name: watchbell
-          image: ghcr.io/watchbell/watchbell:1.9.0
+          image: ghcr.io/watchbell/watchbell:1.9.1
           ports:
             - containerPort: 3100
               name: http

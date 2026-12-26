@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   depsFromManifest, directNames, isApproximate, isPackageName, LOCKFILES, skippedCount, isVersion, MAX_DEPS, minVersion, parseBunLock, parseLockfile, parseManifest, parsePackageLock, parsePnpmLock,
-  parseYarnLock, pnpmKey,
+  parseYarnLock, pnpmKey, lockfileParents,
 } from "./lockfile";
 
 describe("parsePackageLock", () => {
@@ -159,5 +159,34 @@ describe("other ecosystems through parseLockfile", () => {
     expect(isApproximate("npm", "{}")).toBe(false);
     expect(skippedCount("requirements", "a==1.0\nb>=2\n")).toBe(1);
     expect(skippedCount("npm", "{}")).toBe(0);
+  });
+});
+
+// 1.9.1: which lockfile packages depend on a given one (its immediate parents), for a transitive fix through them.
+describe("lockfileParents", () => {
+  it("v2/v3: every package whose dependencies, optional or peer dependencies name it, once each, sorted; not the root", () => {
+    const text = JSON.stringify({ lockfileVersion: 3, packages: {
+      "": { dependencies: { parse5: "^7.0.0", "rehype-raw": "^7.0.0" } },
+      "node_modules/hast-util-raw": { version: "9.1.0", dependencies: { parse5: "^7.0.0" } },
+      "node_modules/hast-util-from-html": { version: "2.0.3", dependencies: { parse5: "^7.0.0" } },
+      "node_modules/x/node_modules/hast-util-raw": { version: "9.0.0", dependencies: { parse5: "^7.0.0" } },
+      "node_modules/peerish": { version: "1.0.0", peerDependencies: { parse5: "*" } },
+      "node_modules/@s/opt": { version: "1.0.0", optionalDependencies: { parse5: "^7" } },
+      "node_modules/other": { version: "1.0.0", dependencies: { glob: "^10" } },
+      "node_modules/linked": { link: true, resolved: "packages/linked" },
+    } });
+    expect(lockfileParents(text, ["parse5", "glob"])).toEqual({ parse5: ["@s/opt", "hast-util-from-html", "hast-util-raw", "peerish"], glob: ["other"] });
+  });
+  it("v1: the packages whose requires name it", () => {
+    const text = JSON.stringify({ lockfileVersion: 1, dependencies: {
+      "hast-util-raw": { version: "9.1.0", requires: { parse5: "^7.0.0" }, dependencies: { parse5: { version: "7.3.0" } } },
+      nested: { version: "1.0.0", dependencies: { inner: { version: "1.0.0", requires: { parse5: "^7" } } } },
+    } });
+    expect(lockfileParents(text, ["parse5"])).toEqual({ parse5: ["hast-util-raw", "inner"] });
+  });
+  it("names with no parent are left out; unreadable text gives nothing", () => {
+    expect(lockfileParents(JSON.stringify({ lockfileVersion: 3, packages: { "": {} } }), ["parse5"])).toEqual({});
+    expect(lockfileParents("not json", ["parse5"])).toEqual({});
+    expect(lockfileParents(JSON.stringify({ lockfileVersion: 3, packages: { "node_modules/a": { version: "1.0.0", dependencies: { b: "1" } } } }), [])).toEqual({});
   });
 });

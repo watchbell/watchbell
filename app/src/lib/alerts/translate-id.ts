@@ -116,7 +116,8 @@ const SHAPES: Record<string, Shape[]> = {
     // Before Watchbell 1.2.1 (Moderate didn't ring yet).
     [/^(.+) has no high or critical dependency advisories\.$/, (_, app) => `${app} nggak punya advisory dependency tinggi atau kritis.`],
     [/^(\d+) vulnerable packages? \(([^)]*)\): (.*)$/, (_, k, counts, rest) =>
-      `${k} paket rentan (${counts.replace(/\b(critical|high|moderate|low|unknown)\b/g, (w) => DEP_SEVERITY[w])}): ${rest.replace(/ \(no fix yet\)/g, " (belum ada fix)").replace(/, \+(\d+) more\.$/, ", +$1 lagi.")}`],
+      `${k} paket rentan (${counts.replace(/\b(critical|high|moderate|low|unknown)\b/g, (w) => DEP_SEVERITY[w])}): ${rest.replace(/ \(no fix yet\)/g, " (belum ada fix)").replace(/, \+(\d+) more\.(?= Nothing to apply yet|$)/, ", +$1 lagi.")
+        .replace(/ Nothing to apply yet, so Watchbell repeats this once a day\.$/, " Belum ada yang bisa diterapkan, jadi Watchbell mengulang ini sekali sehari.")}`],
   ],
   // lib/deps/framework.ts frameworkMessage(): "Next.js 16.3.8 has 2 known vulnerabilities (critical), fixed in 16.4.1."
   // lib/alerts/evaluate.ts CiFailing: "The latest CI run on main failed (run #42)." / "… passed."

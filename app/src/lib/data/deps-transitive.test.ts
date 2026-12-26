@@ -74,6 +74,16 @@ describe("requestTransitiveFix (1.8.8)", () => {
     expect(JSON.stringify(sqlOf(upsert.set.value).params)).toContain(`acme/acme-notes#${String(d.body!.client_payload && (d.body!.client_payload as { branch: string }).branch)}`);
   });
 
+  // 1.9.1 (parse5 7.3.0 → 8.1.1): a fix on another major goes out with the parents the scan recorded, so npm can move
+  // them to releases that take the fixed major.
+  it("sends a package whose fix is on another major together with its recorded parents", async () => {
+    const parents = [{ value: { [REPO]: { parse5: ["hast-util-raw", "hast-util-from-html"] } } }];
+    h.current = fakeDb([[writeAcc], [link], [], [vuln("parse5", { installedVersion: "7.3.0", fixedVersion: "8.1.1" })], parents], CLAIMED);
+    const g = github();
+    expect(await requestTransitiveFix(APP, REPO, { fetch: g.fetch })).toMatchObject({ ok: true, names: ["hast-util-from-html", "hast-util-raw", "parse5"] });
+    expect(dispatched(g)[0].body).toMatchObject({ client_payload: { packages: "hast-util-from-html hast-util-raw parse5" } });
+  });
+
   // 15 Dec 2026: a name package.json pins with overrides can't move in a lockfile-only update (npm keeps the override).
   it("leaves out names pinned by overrides in package.json, and refuses when nothing is left", async () => {
     const pinned = JSON.stringify({ overrides: { minimatch: "10.2.3" } });
@@ -258,5 +268,16 @@ describe("non-npm advisories (1.9)", () => {
     h.current = fakeDb([]);
     const npm = await transitiveView(APP, { ...base, vulns: [{ ...vuln("ws"), severity: "high" as const, ecosystem: "npm" as const }] });
     expect(npm.fixable).toBe(1);
+  });
+
+  // 1.9.1: the card offers the fix and names the parents that carry it, instead of "needs a new major".
+  it("offers a fix on another major through the recorded parents, and names them", async () => {
+    const base = { lockfilePath: "package-lock.json", writeConnected: true, repo: { id: REPO, fullName: "acme/acme-notes" } };
+    const vulns = [{ ...vuln("parse5", { installedVersion: "7.3.0", fixedVersion: "8.1.1" }), severity: "high" as const, ecosystem: "npm" as const }];
+    h.current = fakeDb([[], [], [], [], [{ value: { [REPO]: { parse5: ["hast-util-raw", "hast-util-from-html"] }, other: { x: ["y"] } } }]]);
+    expect(await transitiveView(APP, { ...base, vulns })).toMatchObject({ fixable: 1, majorOnly: [], viaParents: [{ package: "parse5", parents: ["hast-util-from-html", "hast-util-raw"] }] });
+    // Nothing recorded (an older scan): as before, named as major-only.
+    h.current = fakeDb([]);
+    expect(await transitiveView(APP, { ...base, vulns })).toMatchObject({ fixable: 0, majorOnly: ["parse5"], viaParents: [] });
   });
 });

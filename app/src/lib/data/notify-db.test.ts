@@ -102,6 +102,37 @@ describe("notifications never name a database or show an email (privacy)", () =>
     expect(send.mock.calls[0][1]).not.toContain("me@gmail.com");
   });
 
+  // 1.9.1: Telegram notices carry "Silence until resolved" buttons when the buttons can work; other channels never do.
+  it("passes the silence keyboard to Telegram only", async () => {
+    use([[{ a: alert({ id: "11111111-1111-4111-8111-111111111111", title: "acme-shop", pending: "repeat" }), channels: ["telegram", "discord"] }]]);
+    const send = vi.fn().mockResolvedValue(ok);
+    const kb = { inline_keyboard: [[{ text: "🔕 Silence: acme-shop", callback_data: "s:x:y" }]] };
+    const buttons = vi.fn().mockResolvedValue(kb);
+    await deliverPending(NOW, deadline(), { sender: { send, configured: new Set(["telegram", "discord"]) }, buttons });
+    expect(buttons).toHaveBeenCalledWith([{ id: "11111111-1111-4111-8111-111111111111", title: "acme-shop", kind: "repeat" }], "en");
+    const tg = send.mock.calls.find((c) => c[0] === "telegram")!;
+    const dc = send.mock.calls.find((c) => c[0] === "discord")!;
+    expect(tg[3]).toEqual({ replyMarkup: kb });
+    expect(dc[3]).toBeUndefined();
+  });
+
+  // Final review #4 and #7: a keyboard Telegram refuses never costs the notice; titles hide emails; order as the message.
+  it("sends again without buttons when Telegram refuses the keyboard, hides emails, follows the message's order", async () => {
+    use([[
+      { a: alert({ id: "11111111-1111-4111-8111-111111111111", title: "low · me@gmail.com", severity: "warning", pending: "repeat" }), channels: ["telegram"] },
+      { a: alert({ id: "22222222-2222-4222-8222-222222222222", title: "crit", severity: "critical", pending: "open" }), channels: ["telegram"] },
+    ]]);
+    const send = vi.fn().mockResolvedValueOnce({ ok: false, kind: "config", error: "Bad Request: invalid keyboard" }).mockResolvedValue(ok);
+    const buttons = vi.fn().mockResolvedValue({ inline_keyboard: [[{ text: "x", callback_data: "s:x:y" }]] });
+    expect(await deliverPending(NOW, deadline(), { sender: { send, configured: new Set(["telegram"]) }, buttons })).toEqual({ sent: 2, dropped: 0 });
+    expect(buttons.mock.calls[0][0][0].title).toBe("crit");
+    expect(buttons.mock.calls[0][0][0].id).toBe("22222222-2222-4222-8222-222222222222");
+    expect(buttons.mock.calls[0][0][1].title).not.toContain("me@gmail.com");
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[0][3]).toBeDefined();
+    expect(send.mock.calls[1][3]).toBeUndefined();
+  });
+
   it("the digest's alerts use the alias", async () => {
     const from = (calls: { method: string; args: unknown[] }[]) => calls.find((c) => c.method === "from")?.args[0];
     const selects = (calls: { method: string; args: unknown[] }[]) => Object.keys((calls.find((c) => c.method === "select")?.args[0] ?? {}) as object);
